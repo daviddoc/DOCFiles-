@@ -36,9 +36,14 @@ class Syncer(
     private val store: WorkStore,
     private val remote: Remote,
     private val settleMs: Long = 2000,
+    device: String = "móvil",
     private val onChange: () -> Unit = {},
 ) {
     private val lock = Any()
+
+    /** Nombre del dispositivo apto para un archivo de OneDrive. */
+    private val device = device.replace(Regex("[\"*:<>?/\\\\|\\p{Cntrl}]"), " ")
+        .replace(Regex("\\s+"), " ").trim(' ', '.').take(40).trim(' ', '.').ifEmpty { "móvil" }
 
     /** Prepara la copia de trabajo de un archivo. Si tiene cambios sin subir, la conserva. */
     fun open(path: String): WorkItem = synchronized(lock) {
@@ -217,7 +222,7 @@ class Syncer(
         val stamp = SimpleDateFormat("dd-MM HH.mm.ss", Locale.ROOT).format(Date())
         for (n in 1..50) {
             val suffix = if (n == 1) "" else " $n"
-            val candidate = "$folder${name.substring(0, dot)} (conflicto móvil $stamp$suffix)${name.substring(dot)}"
+            val candidate = "$folder${name.substring(0, dot)} (conflicto $stamp$suffix, $device)${name.substring(dot)}"
             if (remote.stat(candidate) == null) return candidate
         }
         throw IOException("No se ha encontrado un nombre libre para la versión de conflicto")

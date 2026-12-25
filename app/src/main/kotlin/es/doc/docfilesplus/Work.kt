@@ -7,8 +7,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.webkit.MimeTypeMap
 import java.util.concurrent.CopyOnWriteArraySet
 
@@ -37,8 +39,13 @@ object Work {
     private fun parts(context: Context): Pair<WorkStore, Syncer> = instance ?: run {
         val store = WorkStore(context.applicationContext.filesDir.resolve("trabajo"))
         store.removeUnfinished()
-        (store to Syncer(store, OneDrive) { notifyChange() }).also { instance = it }
+        (store to Syncer(store, OneDrive, device = deviceName(context)) { notifyChange() }).also { instance = it }
     }
+
+    /** El nombre que la persona ha puesto al dispositivo o, si no hay, el modelo. */
+    fun deviceName(context: Context): String =
+        Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+            ?.takeIf { it.isNotBlank() } ?: "${Build.MANUFACTURER} ${Build.MODEL}"
 
     fun notifyChange() {
         main.post { listeners.forEach { it() } }

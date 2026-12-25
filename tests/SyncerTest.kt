@@ -67,6 +67,18 @@ fun main() {
         s.content(i.id).writeText("móvil 2"); check(y.syncAll() == 0)
         check(r.files.size == 2 && String(r.files[now.remotePath]!!) == "móvil 2" && String(r.files[P]!!) == "ordenador")
     }
+    test("dos dispositivos editan a la vez") { d ->
+        val r = FakeRemote().apply { files[P] = "uno".toByteArray() }
+        val s1 = WorkStore(File(d, "1")); val phone = Syncer(s1, r, 0, "realme 14 Pro+")
+        val s2 = WorkStore(File(d, "2")); val tablet = Syncer(s2, r, 0, "Tab: S6/Lite. ")
+        val a = phone.open(P); val b = tablet.open(P)
+        s1.content(a.id).writeText("del móvil"); s2.content(b.id).writeText("de la tableta")
+        check(phone.syncAll() == 0 && tablet.syncAll() == 0)
+        check(String(r.files[P]!!) == "del móvil" && r.files.size == 2)
+        val copy = r.files.keys.single { it != P }
+        check(String(r.files[copy]!!) == "de la tableta")
+        check(Regex("DOCFiles-pruebas/notas \\(conflicto [0-9. -]+, Tab S6 Lite\\)\\.md").matches(copy)) { copy }
+    }
     test("original borrado en OneDrive") { d ->
         val r = FakeRemote().apply { files[P] = "uno".toByteArray() }
         val s = WorkStore(d); val y = Syncer(s, r, 0)

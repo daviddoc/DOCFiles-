@@ -282,6 +282,7 @@ class MainActivity : Activity() {
         APK: ${apk / 1_048_576} MB
         Memoria en uso: ${memory.totalPss / 1024} MB
         OneDrive: ${if (Session.connected) "conectado" else "no conectado"}
+        Nombre en los conflictos: ${Work.deviceName(this)}
         ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}
         """.trimIndent()
     }) { text ->

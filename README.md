@@ -10,7 +10,7 @@ Gestor de archivos para Android con SMB, FTP y OneDrive. Su requisito principal 
 - Abre archivos de `DOCFiles-pruebas` con el editor que elijas. El resto de carpetas es de solo lectura hasta superar esta fase.
 - Sube cada guardado y comprueba el resultado antes de marcarlo como «Subido».
 - Reanuda lo pendiente al volver la red, al reabrir la app y tras reiniciar.
-- Si el original cambió mientras editabas, conserva las dos versiones.
+- Si el original cambió mientras editabas, conserva las dos versiones. La copia lleva la fecha y el nombre del dispositivo.
 
 Los archivos de Office y HTML aún no se editan, porque OneDrive puede modificarlos al recibirlos.
 
