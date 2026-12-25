@@ -91,6 +91,10 @@ class RenameActivity : Activity() {
                 isHorizontalScrollBarEnabled = false
                 addView(tokens)
             }, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = dp(4); bottomMargin = dp(8) })
+            for (chip in listOf(case, apply)) {
+                chip.minHeight = dp(46)
+                chip.gravity = Gravity.CENTER
+            }
             addView(row(case to 1f, apply to 1f))
         }
         setContentView(LinearLayout(this).apply {

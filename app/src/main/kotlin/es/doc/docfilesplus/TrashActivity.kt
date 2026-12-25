@@ -51,7 +51,12 @@ class TrashActivity : Activity() {
                     entries.forEach { (disk, entry) -> disk.trash.erase(entry) }
                     null
                 }
-            }.apply { (layoutParams as LinearLayout.LayoutParams).setMargins(pad, 0, pad, pad / 2) })
+            }.apply {
+                (layoutParams as LinearLayout.LayoutParams).apply {
+                    marginStart = pad
+                    bottomMargin = pad / 2
+                }
+            })
         }
         for ((disk, entry) in entries) {
             val note = "${Formatter.formatShortFileSize(this, entry.size)}\n${DateUtils.getRelativeTimeSpanString(entry.deleted)}"

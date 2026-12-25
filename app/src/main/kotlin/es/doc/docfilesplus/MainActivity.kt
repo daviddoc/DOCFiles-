@@ -276,6 +276,7 @@ class MainActivity : Activity() {
         val items = if (connected) Browser.visible() else emptyList()
 
         renderTop(connected, s, items)
+        subtitle.visibility = if (subtitle.text.isEmpty()) View.GONE else View.VISIBLE
         renderTabs(connected)
         renderList(connected, items)
         renderStrip(connected)
@@ -330,10 +331,12 @@ class MainActivity : Activity() {
             !connected -> ""
             Browser.searching -> "${items.size} encontrados, buscando…"
             Browser.found != null -> "${items.size} encontrados"
-            Browser.isKnown -> "$folders carpetas, ${items.size - folders} archivos"
+            Browser.isKnown -> plural(folders, "carpeta") + ", " + plural(items.size - folders, "archivo")
             else -> ""
         }
     }
+
+    private fun plural(n: Int, word: String) = "$n $word" + if (n == 1) "" else "s"
 
     private fun renderTabs(connected: Boolean) {
         val place = Prefs.tabsPlace

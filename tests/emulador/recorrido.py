@@ -277,6 +277,16 @@ def _():
     ok("se recupera intacto", until(lambda: exists("uno.md")) and read("uno.md") == "contenido uno")
 
 
+@step("abrir-local")
+def _():
+    sh(f"echo 'texto de prueba' > {BASE}/nota.txt")
+    pruebas()
+    tap("nota.txt")
+    time.sleep(3)
+    shot("abriendo")
+    ok("otra app abre el archivo", find("texto de prueba", part=True), sh("dumpsys activity activities | grep -m1 ResumedActivity"))
+
+
 @step("filtro")
 def _():
     pruebas()
@@ -319,7 +329,7 @@ def _():
     pruebas()
     sh("settings put system accelerometer_rotation 0; settings put system user_rotation 1")
     time.sleep(3)
-    ok("sigue en su carpeta al girar", find("uno.md"))
+    ok("sigue en su carpeta al girar", find("destino"))
     shot("apaisado")
     sh("settings put system user_rotation 0")
     time.sleep(2)
