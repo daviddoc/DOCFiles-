@@ -11,15 +11,25 @@ android {
         applicationId = "es.doc.docfilesplus"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        // Sube en cada compilación para que Android la acepte como actualización.
+        val build = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = build
+        versionName = "0.1.$build"
         ndk { abiFilters += "arm64-v8a" }
+    }
+    signingConfigs {
+        // Clave fija: si cambia, Android obliga a desinstalar la versión anterior.
+        create("release") {
+            storeFile = file("docfilesplus.keystore")
+            storePassword = "docfilesplus"
+            keyAlias = "docfilesplus"
+            keyPassword = "docfilesplus"
+        }
     }
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Fase 0: firma de pruebas. La definitiva se decide antes de la fase 1.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
     compileOptions {

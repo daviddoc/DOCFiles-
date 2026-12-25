@@ -4,8 +4,11 @@ name: Compilar APK
 on:
   workflow_dispatch:
 
+concurrency:
+  group: publicar
+
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   apk:
@@ -62,3 +65,15 @@ jobs:
           name: DOCFilesPlus
           path: dist
           retention-days: 14
+
+      # Publicación continua: solo queda la última compilación correcta.
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete ultima --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create ultima dist/DOCFilesPlus.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "DOCFiles+ 0.1.$GITHUB_RUN_NUMBER" \
+            --notes "APK para Android 10 o posterior (ARM64). Compilación $GITHUB_RUN_NUMBER, $GITHUB_SHA."

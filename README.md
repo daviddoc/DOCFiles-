@@ -25,7 +25,9 @@ SMB y FTP van en el motor para medir el tamaño real, pero aún no aparecen en l
 
 En GitHub: **Actions → Compilar APK → Run workflow**. No se compila al subir cambios.
 
-El APK es solo para ARM64 y Android 10 o posterior. Lleva una firma de pruebas que cambia en cada compilación, así que hay que desinstalar la versión anterior.
+Cada compilación correcta reemplaza a la anterior en la publicación [`ultima`](../../releases/tag/ultima). El APK es para ARM64 y Android 10 o posterior, y se instala encima de la versión anterior porque la firma es siempre la misma.
+
+La clave de firma está en el repositorio, así que la firma no demuestra quién hizo un APK. Descárgalo solo desde esta página.
 
 ## Privacidad
 

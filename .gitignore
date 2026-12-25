@@ -8,3 +8,4 @@ local.properties
 *.aar
 *.jks
 *.keystore
+!app/docfilesplus.keystore
