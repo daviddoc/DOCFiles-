@@ -116,6 +116,7 @@ class MainActivity : Activity() {
         super.onStart()
         Session.onChange = ::render
         Browser.onChange = ::render
+        Browser.onProgress = ::renderClips
         Work.listeners.add(workChanged)
         readWork()
         Disks.refresh(this)
@@ -129,6 +130,7 @@ class MainActivity : Activity() {
         Browser.finishDeletion(this)
         Session.onChange = null
         Browser.onChange = null
+        Browser.onProgress = null
         Work.listeners.remove(workChanged)
         super.onStop()
     }
@@ -171,6 +173,10 @@ class MainActivity : Activity() {
             isHorizontalScrollBarEnabled = false
             isHorizontalFadingEdgeEnabled = true
             setFadingEdgeLength(dp(18))
+            // Al aparecer el icono de pegar queda menos sitio: la carpeta actual debe seguir a la vista.
+            addOnLayoutChangeListener { v, left, _, right, _, oldLeft, _, oldRight, _ ->
+                if (right - left != oldRight - oldLeft) v.post { crumbs.fullScroll(View.FOCUS_RIGHT) }
+            }
         }
         clipButton = ClipView(this).apply {
             background = Ui.ripple(0, dp(24).toFloat())
@@ -528,19 +534,19 @@ class MainActivity : Activity() {
         if (moving.isNotEmpty()) {
             val rest = Browser.left ?: 0
             val speed = Browser.speed
-            open.total?.text = listOfNotNull(
+            open.total?.write(listOfNotNull(
                 "${Browser.percent} %",
                 if (speed > 0) "${speed(speed)}" else null,
                 if (speed > 0 && rest > 0) "quedan ${duration(rest / speed)}" else null,
-            ).joinToString("   ·   ")
+            ).joinToString("   ·   "))
             for ((row, views) in open.live) {
                 views.second.progress = row.percent
-                views.first.text = when {
+                views.first.write(when {
                     row.total < 0 -> "Calculando el tamaño…"
                     row.from < 0 -> "En espera, ${size(row.total)}"
                     row.total == 0L -> "En marcha"
                     else -> "${size(row.done)} de ${size(row.total)}   ·   ${row.percent} %   ·   ${speed(speed)}"
-                }
+                })
             }
         }
     }
@@ -721,6 +727,7 @@ class MainActivity : Activity() {
     private val hideSnack = Runnable { snackBar.visibility = View.GONE }
 
     /** Evita rehacer una parte de la pantalla si lo que enseña no ha cambiado. */
+    private fun TextView.write(next: String) { if (text.toString() != next) text = next }
     private fun redraw(view: View, key: Any): Boolean = drawn.put(view, key) != key
 
     // ---------- lista ----------
@@ -728,10 +735,16 @@ class MainActivity : Activity() {
     private inner class Rows : BaseAdapter() {
         private var items = emptyList<RemoteItem>()
         private var selected = emptySet<String>()
+        private var shown: List<Any>? = null
 
         fun show(next: List<RemoteItem>) {
+            val marked = Browser.selection?.items?.keys?.toSet().orEmpty()
+            // Repintar sin necesidad cortaría una pulsación larga.
+            val now = listOf(next, marked, unsent, Prefs.version, Browser.found != null)
+            if (now == shown) return
+            shown = now
             items = next
-            selected = Browser.selection?.items?.keys?.toSet().orEmpty()
+            selected = marked
             notifyDataSetChanged()
         }
 

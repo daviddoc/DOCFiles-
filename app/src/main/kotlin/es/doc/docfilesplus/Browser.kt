@@ -123,9 +123,17 @@ object Browser {
     var onChange: (() -> Unit)? = null
     private fun changed() { onChange?.invoke() }
 
+    /** Solo ha avanzado la copia: no hace falta volver a pintar la pantalla. */
+    var onProgress: (() -> Unit)? = null
+
     /** Al arrancar se va siempre a la carpeta de inicio: si no está abierta, vuelve a ella la primera pestaña. */
     fun start(again: Boolean = false) {
         if (started && !again) return
+        if (!started && Prefs.underway.isNotEmpty()) {
+            alert = "Una copia se quedó a medias" to "La app se cerró mientras copiaba o movía:\n\n${Prefs.underway}\n\n" +
+                "Los originales solo se quitan cuando la copia está entera y comprobada. Si era una carpeta, mira en el destino: puede estar incompleta."
+            Prefs.underway = ""
+        }
         started = true
         tabs.clear()
         Prefs.tabs.distinct().forEach { tabs += Tab(it) }
@@ -505,6 +513,7 @@ object Browser {
         } else {
             moving += rows
         }
+        noteMoving()
         val verb = if (list.all { it.move }) "Moviendo" else "Copiando"
         watched("$verb ${count(list.size)}", context, mover, { watch ->
             // Primero el tamaño de todo, para que el porcentaje sea de verdad.
@@ -534,6 +543,7 @@ object Browser {
                 main.post {
                     finished += maxOf(row.total, 0)
                     moving.remove(row)
+                    noteMoving()
                     if (Paths.parent(item.path) == path || to == path) reload()
                     changed()
                 }
@@ -543,6 +553,7 @@ object Browser {
         }) { (done, problems, back) ->
             // Si la operación entera ha fallado antes de empezar, no debe quedar nada en la lista.
             moving.removeAll(rows.toSet())
+            noteMoving()
             clips.addAll(0, back)
             done.forEach { (clip, d) -> if (clip.move) followed(d.from.path, d.to) }
             refresh(list.map { Paths.parent(it.item.path) } + to)
@@ -557,6 +568,11 @@ object Browser {
             if (back.isNotEmpty() && problems.isEmpty() && done.isEmpty()) snack = Snack("Cancelado. Lo que falta sigue en el icono de pegar", null)
             report(problems)
         }
+    }
+
+    /** Queda escrito lo que falta, por si Android cierra la app antes de acabar. */
+    private fun noteMoving() {
+        Prefs.underway = moving.joinToString("\n") { "«${it.clip.item.name}» en ${Disks.show(it.to)}" }
     }
 
     @Volatile private var counting: Watch? = null
@@ -587,7 +603,7 @@ object Browser {
                     if (now >= 0 && row.total > 0) row.done = (now - row.from).coerceIn(row.done, row.total)
                 }
                 speed = smooth.toLong()
-                if (moving.isEmpty()) running.set(false) else changed()
+                if (moving.isEmpty()) running.set(false) else onProgress?.invoke()
             }
         }
     }
@@ -750,7 +766,7 @@ object Browser {
             val disk = Disks.of(folder)
             val temp = File(app.cacheDir, "temporal-${UUID.randomUUID()}").apply { mkdirs() }
             // En el dispositivo se extrae en la misma carpeta, para no copiarlo dos veces.
-            val out = disk.file(Paths.raw(folder))?.let { File(it, "${LocalDisk.PART}${UUID.randomUUID()}") } ?: File(temp, "salida")
+            val out = disk.file(Paths.raw(folder))?.let { Parts.make(it) } ?: File(temp, "salida")
             try {
                 val archive = disk.file(Paths.raw(item.path)) ?: File(temp, item.name).also {
                     clean(app, item.path)
@@ -777,7 +793,7 @@ object Browser {
                 }
                 target to (place?.isDirectory ?: whole.isDirectory)
             } finally {
-                out.deleteRecursively()
+                Parts.drop(out)
                 temp.deleteRecursively()
             }
         }) { result ->

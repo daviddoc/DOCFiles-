@@ -8,7 +8,6 @@ import android.os.Environment
 import android.os.storage.StorageManager
 import java.io.File
 import java.io.IOException
-import java.util.UUID
 
 /** Una nube como un sitio más. Solo da por copiado lo que ha comprobado. */
 open class CloudStore(override val id: String, override val label: String, private val drive: HashedDrive) : Disk {
@@ -27,7 +26,7 @@ open class CloudStore(override val id: String, override val label: String, priva
         if (drive.isConverted(path)) return convert(path, to, watch)
         val state = drive.stat(path) ?: throw IOException("«${Paths.name(path)}» ya no está en $label")
         to.parentFile?.mkdirs()
-        val part = File(to.parentFile, "${LocalDisk.PART}${UUID.randomUUID()}")
+        val part = Parts.make(to.parentFile)
         try {
             Rclone.cancellable(watch) { drive.download(path, part) }
             if (part.length() != state.size || drive.hash(part) != state.hash) {
@@ -35,7 +34,7 @@ open class CloudStore(override val id: String, override val label: String, priva
             }
             if (!part.renameTo(to)) throw IOException("No se ha podido crear «${to.name}»")
         } finally {
-            part.delete()
+            Parts.drop(part)
         }
     }
 

@@ -246,12 +246,26 @@ class NetDrive(private val server: Server, name: String = server.id) : Rclone(),
 
     override fun upload(source: File, path: String) = put(source, path, true)
 
+    /**
+     * Algunos FTP cifrados responden a veces «426» aunque la conexión vaya bien: cierran el canal antes de tiempo.
+     * Repetir es seguro, porque lo que se escribe aún no sustituye a nada.
+     */
+    fun steady(block: () -> Unit) {
+        for (left in 2 downTo 0) {
+            try {
+                return block()
+            } catch (e: EngineException) {
+                if (left == 0 || server.type != Server.Type.FTP || "426" !in e.message.orEmpty()) throw e
+            }
+        }
+    }
+
     fun put(source: File, path: String, overwrite: Boolean) {
         val temp = Paths.join(Paths.parent(path), PART + UUID.randomUUID().toString().take(8))
         var placed = false
         try {
             val sha = Syncer.sha256(source)
-            copy(source.parent!!, source.name, fs, temp)
+            steady { copy(source.parent!!, source.name, fs, temp) }
             if (sum(temp) != sha) throw EngineException("«${Paths.name(path)}» no ha llegado bien a ${server.label}. El original sigue como estaba.")
             Engine.replace(fs, temp, path, overwrite)
             placed = true
@@ -298,7 +312,7 @@ class NetDisk(server: Server) : Disk {
         watch.check()
         // Algunos FTP dan un error que Rclone no entiende si la carpeta de destino no existe.
         if (isDir) drive.makeFolder(to)
-        drive.duplicate(path, isDir, to)
+        drive.steady { drive.duplicate(path, isDir, to) }
     }
     override fun move(path: String, isDir: Boolean, to: String) = drive.move(path, isDir, to)
 
@@ -308,12 +322,12 @@ class NetDisk(server: Server) : Disk {
     override fun fetch(path: String, to: File, watch: Watch) {
         if (to.exists()) throw IOException("Ya existe «${to.name}»")
         to.parentFile?.mkdirs()
-        val part = File(to.parentFile, "${LocalDisk.PART}${UUID.randomUUID()}")
+        val part = Parts.make(to.parentFile)
         try {
             Rclone.cancellable(watch) { drive.download(path, part) }
             if (!part.renameTo(to)) throw IOException("No se ha podido crear «${to.name}»")
         } finally {
-            part.delete()
+            Parts.drop(part)
         }
     }
 

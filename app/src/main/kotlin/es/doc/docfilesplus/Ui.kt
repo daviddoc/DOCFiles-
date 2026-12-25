@@ -185,7 +185,7 @@ class ClipView(context: Context) : View(context) {
         if (this.count == count && this.percent == percent && contentDescription != null) return
         this.count = count
         this.percent = percent
-        contentDescription = if (percent != null) "Copias en marcha: $percent por ciento" else "Pegar: ${Browser.count(count)}"
+        contentDescription = if (percent != null) "Copias en marcha" else "Pegar: ${Browser.count(count)}"
         invalidate()
     }
 

@@ -56,6 +56,15 @@ fun filesTests() {
         disk.trash.cleanUp(Long.MAX_VALUE); check(disk.trash.list().isEmpty())
         check(fails { disk.list("no existe") } is IOException && fails { disk.file("../x") } is IOException)
     }
+    test("restos de una copia cortada: se quitan al volver, y solo ellos") { d ->
+        val notes = File(d, "notas"); Parts.open(notes)
+        val part = Parts.make(d).apply { writeText("a medias") }; val mine = File(d, "mio.txt").apply { writeText("mío") }
+        File(notes, "raro").writeText(mine.path)
+        Parts.open(notes)
+        for (i in 1..50) if (part.exists()) Thread.sleep(20)
+        check(!part.exists() && mine.readText() == "mío")
+        LocalDisk.copyFile(mine, File(d, "copia.txt"), Watch()); check(notes.list()!!.none { it.startsWith(LocalDisk.PART) })
+    }
     test("traspasos: de ida y vuelta queda igual") { d ->
         val disk = LocalDisk("movil", "", File(d, "m").apply { mkdirs() }); val cloud = Cloud(); val before = sample(disk.root).tree()
         Transfer.copy(disk, "año ñ", true, cloud, "Trabajo", Watch()); Transfer.copy(cloud, "Trabajo", true, disk, "vuelta", Watch())

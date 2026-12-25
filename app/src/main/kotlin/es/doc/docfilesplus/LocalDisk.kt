@@ -62,6 +62,36 @@ interface Disk {
     fun names(folder: String): Set<String> = list(folder).map { it.name.lowercase() }.toSet()
 }
 
+/** Apunta lo que está a medio escribir. Si Android cierra la app entonces, se quita al volver a abrirla. */
+object Parts {
+    @Volatile private var folder: File? = null
+
+    fun open(notes: File) {
+        val old = notes.listFiles().orEmpty()
+        folder = notes.apply { mkdirs() }
+        if (old.isEmpty()) return
+        kotlin.concurrent.thread(name = "restos") {
+            for (note in old) runCatching {
+                val part = File(note.readText())
+                // Solo se borra lo que lleva el nombre provisional: nunca un archivo de la persona.
+                if (part.name.startsWith(LocalDisk.PART)) part.deleteRecursively()
+                if (!part.exists()) note.delete()
+            }
+        }
+    }
+
+    fun make(parent: File?): File {
+        val part = File(parent, LocalDisk.PART + UUID.randomUUID())
+        folder?.let { runCatching { File(it, part.name).writeText(part.path) } }
+        return part
+    }
+
+    fun drop(part: File) {
+        part.deleteRecursively()
+        folder?.let { File(it, part.name).delete() }
+    }
+}
+
 /** Almacenamiento del dispositivo o una tarjeta. */
 class LocalDisk(override val id: String, override val label: String, val root: File) : Disk {
     val trash = LocalTrash(root)
@@ -123,7 +153,7 @@ class LocalDisk(override val id: String, override val label: String, val root: F
         fun copyFile(from: File, to: File, watch: Watch) {
             if (to.exists()) throw IOException("Ya existe «${to.name}»")
             to.parentFile?.mkdirs()
-            val part = File(to.parentFile, "$PART${UUID.randomUUID()}")
+            val part = Parts.make(to.parentFile)
             try {
                 val size = from.length()
                 var written = 0L
@@ -146,7 +176,7 @@ class LocalDisk(override val id: String, override val label: String, val root: F
                 part.setLastModified(from.lastModified())
                 if (!part.renameTo(to)) throw IOException("No se ha podido crear «${to.name}»")
             } finally {
-                part.delete()
+                Parts.drop(part)
             }
         }
 

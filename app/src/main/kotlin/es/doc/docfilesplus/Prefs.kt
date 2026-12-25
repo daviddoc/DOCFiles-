@@ -46,9 +46,15 @@ object Prefs {
         if (store != null) return
         Servers.load(context)
         store = context.applicationContext.getSharedPreferences("ajustes", Context.MODE_PRIVATE)
+        Parts.open(java.io.File(context.applicationContext.filesDir, "a-medias"))
         val saved = store?.getString("json", null)
         if (saved != null) runCatching { read(JSONObject(saved)) } else favorites = listOf("movil:", "movil:Download")
     }
+
+    /** Copias en marcha, para avisar si se cortan. */
+    var underway: String
+        get() = store?.getString("copias", null).orEmpty()
+        set(value) { store?.edit()?.putString("copias", value)?.apply() }
 
     @Synchronized
     fun save() {

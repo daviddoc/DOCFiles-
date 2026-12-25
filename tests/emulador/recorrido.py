@@ -37,7 +37,8 @@ def shot(name):
 
 def nodes():
     for _ in range(5):
-        sh("uiautomator dump /sdcard/ui.xml")
+        # Si la pantalla no para de cambiar no se puede leer, y valdría la lectura anterior.
+        sh("rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml")
         text = adb("exec-out", "cat", "/sdcard/ui.xml")
         try:
             found = [e.attrib for e in ET.fromstring(text).iter("node")]
@@ -568,22 +569,44 @@ def _():
     tap("DOCFiles-pruebas")
     tap("destino")
     tap("Pegar: 2 elementos", long=True)
-    ok("el icono enseña el avance", find("Copias en marcha", part=True, wait=15))
+    ok("el icono enseña el avance", find("Copias en marcha", wait=15))
     time.sleep(3)
     shot("cuadrado")
-    tap("Copias en marcha", part=True)
+    tap("Copias en marcha")
     time.sleep(2)
     shot("panel-avance")
+    # Con el servidor parado el avance se detiene y se puede leer la pantalla.
+    subprocess.run("sudo pkill -STOP smbd", shell=True)
+    time.sleep(6)
     seen = " ".join(x["text"] for x in nodes())
-    ok("el panel da porcentaje y velocidad", "MB/s" in seen and "%" in seen, seen[:300])
+    ok("el panel da porcentaje y tamaño", "%" in seen and " de " in seen, seen[:300])
+    subprocess.run("sudo pkill -CONT smbd", shell=True)
     sh("input keyevent 4")
     tap("Subir una carpeta")
     ok("se puede seguir usando la app", find("carpeta", wait=5))
-    if find("Copias en marcha", part=True, wait=2):
-        tap("Copias en marcha", part=True)
+    tap("carpeta", long=True)
+    ok("mientras copia se puede seleccionar", find("1 seleccionado", part=True, wait=5))
+    sh("input keyevent 4")
+    if find("Copias en marcha", wait=2):
+        tap("Copias en marcha")
+        subprocess.run("sudo pkill -STOP smbd", shell=True)
+        time.sleep(6)
         tap("Cancelar")
+        subprocess.run("sudo pkill -CONT smbd", shell=True)
         ok("al cancelar, lo que falta vuelve al icono", find("Pegar", part=True, wait=40))
     ok("cancelar no deja archivos a medias", until(lambda: not sh(f"find {BASE}/destino -name '.docfiles-parte*'"), 20))
+    # Android cierra la app a mitad de copia.
+    tap("Subir una carpeta")
+    tap("DOCFiles-pruebas")
+    tap("destino")
+    tap("Pegar", part=True, long=True)
+    time.sleep(5)
+    ok("hay una copia a medias", sh(f"find {BASE}/destino -name '.docfiles-parte*'"))
+    home()
+    ok("al volver avisa de que se cortó", find("Una copia se quedó a medias"))
+    shot("copia-cortada")
+    tap("Aceptar")
+    ok("al volver quita lo que quedó a medias", until(lambda: not sh(f"find {BASE}/destino -name '.docfiles-parte*'"), 10))
     ok("el original sigue", os.path.getsize("/srv/smb/grande.bin") == 1500 * 1024 * 1024)
     subprocess.run("sudo rm /srv/smb/*.bin", shell=True)
     sh(f"rm -f {BASE}/destino/*.bin")
@@ -668,6 +691,9 @@ def cloud(kind, page):
     tap(kind)
     shot("formulario-" + kind.replace(" ", ""))
     tap("Iniciar sesión")
+    if kind == "Google Drive":
+        ok("avisa de que hace falta un identificador propio", find("Sin identificador propio"))
+        tap("Probar igualmente")
     chrome = until(lambda: "chrome" in sh("dumpsys activity activities | grep -m1 ResumedActivity"), 40)
     ok(f"{kind}: abre el navegador", chrome)
     time.sleep(12)
