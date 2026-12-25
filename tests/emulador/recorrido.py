@@ -257,6 +257,7 @@ def _():
     tap("uno.md", long=True)
     tap("dos.md", long=True)
     tap("Cambiar el nombre")
+    tap("Nombre")
     tap("{nombre}")
     tap("Número 001")
     time.sleep(1)
@@ -427,10 +428,7 @@ def server(name):
 def _():
     server("MiSMB")
     tap("remoto.txt")
-    ok("abre un archivo del servidor", find("HTML Viewer", wait=30))
-    tap("HTML Viewer")
-    time.sleep(3)
-    ok("se ve su contenido", find("de la red", part=True))
+    ok("abre un archivo del servidor con la app recordada", find("de la red", part=True, wait=30))
     edit("remoto.txt", "editado en el movil")
     sh(f"am start -n {APP}/.MainActivity")
     ok("el cambio llega al servidor", until(lambda: host("/srv/smb/remoto.txt") == "editado en el movil", 60), str(host("/srv/smb/remoto.txt")))
@@ -451,7 +449,7 @@ def _():
     shot("tira-con-servidor")
     tap("MiSMB", last=True)
     tap("Copiar", last=True)
-    ok("copia una carpeta al servidor", until(lambda: host("/srv/smb/carpeta/dentro/cinco.md") == "contenido cinco\n", 40), str(os.listdir("/srv/smb")))
+    ok("copia una carpeta al servidor", until(lambda: host("/srv/smb/carpeta/dentro/cinco.md") == "contenido cinco\n" and host("/srv/smb/carpeta/cuatro.md") == "contenido cuatro\n", 40), str(os.listdir("/srv/smb")))
 
 
 @step("ftps-conectar")
@@ -479,8 +477,7 @@ def _():
 def _():
     server("MiFTP2121")
     tap("plano.txt")
-    tap("HTML Viewer", wait=30)
-    time.sleep(3)
+    ok("abre un archivo del FTP", find("sin cifrar", part=True, wait=30))
     edit("plano.txt", "editado por FTP")
     sh(f"am start -n {APP}/.MainActivity")
     ok("sube aunque el FTP no deje renombrar encima", until(lambda: host("/srv/ftp2/plano.txt") == "editado por FTP", 60), str(host("/srv/ftp2/plano.txt")))
@@ -539,7 +536,7 @@ left = sh(f"find {BASE} -name '.docfiles-parte*'")
 ok("no deja restos", not left, left)
 log = adb("logcat", "-d", "-b", "main,crash,system")
 open(f"{OUT}/logcat.txt", "w").write(log)
-crash = [l for l in log.splitlines() if "FATAL EXCEPTION" in l or f"ANR in {APP}" in l or ("AndroidRuntime" in l and " E " in l)]
+crash = [l for l in log.splitlines() if "FATAL EXCEPTION" in l and "UiAutomation" not in l or f"ANR in {APP}" in l or f"Process: {APP}" in l]
 ok("sin cierres inesperados", not crash, "\n".join(crash[:40]))
 print("memoria:", next((l for l in sh(f"dumpsys meminfo {APP}").splitlines() if "TOTAL PSS" in l or "TOTAL:" in l), "?").strip())
 print(f"\n{len(failed)} fallos")

@@ -65,6 +65,8 @@ class ServerActivity : Activity() {
         password = field(
             if (old == null) "Contraseña" else "Contraseña (vacía: la de ahora)", "", InputType.TYPE_TEXT_VARIATION_PASSWORD,
         )
+        // Android pone letra de ancho fijo a las contraseñas.
+        password.typeface = host.typeface
         label = field("Nombre en DOCFiles+ (opcional)", old?.label, InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
         port = field("Puerto", old?.port?.toString()).apply { inputType = InputType.TYPE_CLASS_NUMBER }
         folder = field("Carpeta del servidor (opcional)", old?.folder)
