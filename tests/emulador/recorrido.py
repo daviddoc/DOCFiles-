@@ -284,6 +284,8 @@ def _():
     tap("nota.txt")
     time.sleep(3)
     shot("abriendo")
+    tap("HTML Viewer")
+    time.sleep(3)
     ok("otra app abre el archivo", find("texto de prueba", part=True), sh("dumpsys activity activities | grep -m1 ResumedActivity"))
 
 
