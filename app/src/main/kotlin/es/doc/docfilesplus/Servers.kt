@@ -229,6 +229,8 @@ class NetDisk(server: Server) : Disk {
     override fun makeFolder(path: String) = drive.makeFolder(path)
     override fun duplicate(path: String, isDir: Boolean, to: String, watch: Watch) {
         watch.check()
+        // Algunos FTP dan un error que Rclone no entiende si la carpeta de destino no existe.
+        if (isDir) drive.makeFolder(to)
         drive.duplicate(path, isDir, to)
     }
     override fun move(path: String, isDir: Boolean, to: String) = drive.move(path, isDir, to)

@@ -74,6 +74,7 @@ func TestServers(t *testing.T) {
 			}
 			call(t, "sync/move", map[string]any{"srcFs": fs + "año ñ", "dstFs": fs + "otra", "createEmptySrcDirs": true, "deleteEmptySrcDirs": true})
 			want("otra/nota.md", "")
+			call(t, "operations/mkdir", map[string]any{"fs": fs, "remote": "copia"})
 			call(t, "sync/copy", map[string]any{"srcFs": fs + "otra", "dstFs": fs + "copia", "createEmptySrcDirs": true})
 			want("copia/nota.md", "")
 			call(t, "operations/movefile", map[string]any{"srcFs": fs, "srcRemote": "copia/nota.md", "dstFs": fs, "dstRemote": "copia/Nota.md"})
