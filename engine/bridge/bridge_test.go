@@ -55,6 +55,45 @@ func TestEngine(t *testing.T) {
 		t.Fatalf("se esperaba 1 archivo, hay %d", n)
 	}
 
+	// Huella que se compara con la de OneDrive.
+	stat := func(remote string) map[string]any {
+		item, _ := call(t, "operations/stat", map[string]any{
+			"fs": dst, "remote": remote,
+			"opt": map[string]any{"filesOnly": true, "showHash": true, "hashTypes": []string{"quickxor"}},
+		})["item"].(map[string]any)
+		return item
+	}
+	if stat("no existe.txt") != nil {
+		t.Fatal("un archivo que no existe debe devolver null")
+	}
+	before := stat("año.txt")["Hashes"].(map[string]any)["quickxor"]
+	if before == nil || before == "" {
+		t.Fatal("falta la huella quickxor")
+	}
+
+	// Mismo tamaño y misma fecha: con IgnoreTimes se escribe igualmente.
+	info, err := os.Stat(filepath.Join(dst, "año.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := bytes.Replace(want, []byte("c"), []byte("C"), 1)
+	if err := os.WriteFile(filepath.Join(src, "año.txt"), changed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(src, "año.txt"), info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	call(t, "operations/copyfile", map[string]any{
+		"srcFs": src, "srcRemote": "año.txt", "dstFs": dst, "dstRemote": "año.txt",
+		"_config": map[string]any{"IgnoreTimes": true},
+	})
+	if got, _ = os.ReadFile(filepath.Join(dst, "año.txt")); !bytes.Equal(got, changed) {
+		t.Fatal("la escritura forzada no se ha hecho")
+	}
+	if stat("año.txt")["Hashes"].(map[string]any)["quickxor"] == before {
+		t.Fatal("la huella no ha cambiado")
+	}
+
 	// La configuración debe quedar cifrada.
 	call(t, "config/create", map[string]any{
 		"name": "secreto", "type": "ftp",

@@ -54,6 +54,9 @@ object Session {
             // Restos de una prueba anterior o de una conexión sin terminar.
             app.cacheDir.listFiles()?.filter { it.name.startsWith("prueba-") || it.name == "descarga" }
                 ?.forEach { it.deleteRecursively() }
+            // Compara las copias de trabajo por si algún cambio no llegó a anotarse.
+            Work.syncer(app).scan()
+            Work.schedule(app)
             OneDrive.isConnected().also { if (!it) OneDrive.disconnect() }
         }) {
             started = true
@@ -120,7 +123,12 @@ object Session {
         return reply.get()
     }
 
-    fun disconnect() = run("Cerrando la sesión…", work = { OneDrive.disconnect() }) {
+    fun disconnect(context: Context) = run("Cerrando la sesión…", work = {
+        if (Work.syncer(context).scan() > 0) {
+            throw EngineException("Hay cambios sin subir. Súbelos o quítalos en Cambios antes de desconectar.")
+        }
+        OneDrive.disconnect()
+    }) {
         connected = false
         path = ""
         items = emptyList()
@@ -139,13 +147,19 @@ object Session {
         val folder = context.applicationContext.cacheDir.resolve("descarga")
         run("Descargando ${item.name}…", work = {
             try {
-                val file = OneDrive.download(item.path, folder)
-                "${file.length()} bytes\nSHA-256: ${OneDrive.sha256(file)}\n\n" +
+                val file = OneDrive.downloadInto(item.path, folder)
+                "${file.length()} bytes\nSHA-256: ${Syncer.sha256(file)}\n\n" +
                     "La copia de prueba se ha borrado del móvil."
             } finally {
                 folder.deleteRecursively()
             }
         }) { message = "Descarga correcta" to it }
+    }
+
+    /** Prepara la copia de trabajo y la entrega ya lista para un editor. */
+    fun edit(context: Context, item: RemoteItem, ready: (WorkItem) -> Unit) {
+        val app = context.applicationContext
+        run("Preparando ${item.name}…", work = { Work.syncer(app).open(item.path) }, done = ready)
     }
 
     fun roundTrip(context: Context) {

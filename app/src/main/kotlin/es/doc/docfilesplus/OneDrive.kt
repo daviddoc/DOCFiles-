@@ -3,7 +3,6 @@ package es.doc.docfilesplus
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
 import java.util.UUID
 
 data class RemoteItem(
@@ -17,14 +16,46 @@ data class RemoteItem(
 data class Choice(val value: String, val label: String)
 
 /** Operaciones de OneDrive. Todas bloquean. */
-object OneDrive {
+object OneDrive : Remote {
     private const val REMOTE = "onedrive"
     private const val FS = "$REMOTE:"
+    private const val HASH = "quickxor"
     const val TEST_FOLDER = "DOCFiles-pruebas"
 
-    fun isConnected(): Boolean {
+    /** Biblioteca conectada; vacío si no hay sesión. */
+    override fun account(): String {
         val config = Engine.call("config/get", JSONObject().put("name", REMOTE))
-        return config.optString("drive_id").isNotEmpty() && config.optString("token").isNotEmpty()
+        return if (config.optString("token").isEmpty()) "" else config.optString("drive_id")
+    }
+
+    override fun stat(path: String): RemoteState? = stat(FS, path)
+
+    override fun hash(file: File): String =
+        stat(file.parent!!, file.name)?.hash ?: throw EngineException("Falta la copia en el móvil")
+
+    private fun stat(fs: String, path: String): RemoteState? {
+        val opt = JSONObject()
+            .put("filesOnly", true)
+            .put("noModTime", true)
+            .put("noMimeType", true)
+            .put("showHash", true)
+            .put("hashTypes", JSONArray().put(HASH))
+        val out = Engine.call(
+            "operations/stat",
+            JSONObject().put("fs", fs).put("remote", path).put("opt", opt),
+        )
+        if (!out.has("item")) throw EngineException("Respuesta inesperada al consultar el archivo")
+        if (out.isNull("item")) return null
+        val item = out.getJSONObject("item")
+        return RemoteState(item.optJSONObject("Hashes")?.optString(HASH).orEmpty(), item.getLong("Size"))
+    }
+
+    override fun download(path: String, target: File) = copy(FS, path, target.parent!!, target.name)
+
+    override fun upload(source: File, path: String) = copy(source.parent!!, source.name, FS, path)
+
+    fun isConnected(): Boolean {
+        return account().isNotEmpty()
     }
 
     /**
@@ -117,7 +148,7 @@ object OneDrive {
         }
     }
 
-    fun download(path: String, folder: File): File {
+    fun downloadInto(path: String, folder: File): File {
         folder.mkdirs()
         val target = File(folder, path.substringAfterLast('/'))
         copy(FS, path, folder.path, target.name)
@@ -148,9 +179,9 @@ object OneDrive {
             val uploadMs = time { copy(sent.path, name, FS, remotePath) }
             progress("Descargando…")
             lateinit var copy: File
-            val downloadMs = time { copy = download(remotePath, received) }
+            val downloadMs = time { copy = downloadInto(remotePath, received) }
             progress("Comparando…")
-            if (sha256(original) != sha256(copy)) {
+            if (Syncer.sha256(original) != Syncer.sha256(copy)) {
                 throw EngineException("El archivo recibido es distinto del enviado")
             }
             return "Correcto: el archivo descargado es idéntico al subido.\n\n" +
@@ -165,7 +196,9 @@ object OneDrive {
     private fun copy(srcFs: String, src: String, dstFs: String, dst: String) {
         Engine.call(
             "operations/copyfile",
-            JSONObject().put("srcFs", srcFs).put("srcRemote", src).put("dstFs", dstFs).put("dstRemote", dst),
+            JSONObject().put("srcFs", srcFs).put("srcRemote", src).put("dstFs", dstFs).put("dstRemote", dst)
+                // Escribe siempre. Si no, dos guardados del mismo tamaño en el mismo segundo parecerían iguales.
+                .put("_config", JSONObject().put("IgnoreTimes", true)),
         )
     }
 
@@ -173,18 +206,5 @@ object OneDrive {
         val start = System.nanoTime()
         block()
         return (System.nanoTime() - start) / 1_000_000
-    }
-
-    fun sha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 }

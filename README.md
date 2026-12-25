@@ -2,15 +2,27 @@
 
 Gestor de archivos para Android con SMB, FTP y OneDrive. Su requisito principal es que ningún cambio se pierda sin aviso.
 
-**Estado: fase 0.1, prueba de conexión.** Todavía no es un gestor de archivos ni sirve para editar.
+**Estado: fase 0.2, prueba de subidas seguras.** Todavía no es un gestor de archivos.
 
-## Qué hace la 0.1
+## Qué hace la 0.2
 
-- Inicia sesión en OneDrive desde el navegador, con Rclone integrado en la app.
-- Muestra las carpetas.
-- Descarga un archivo para comprobar la lectura y borra la copia al terminar.
-- Sube un archivo generado a `DOCFiles-pruebas`, lo descarga y comprueba que es idéntico.
-- Muestra el tamaño del APK y la memoria en uso.
+- Conecta con OneDrive, con Rclone integrado en la app.
+- Abre archivos de `DOCFiles-pruebas` con el editor que elijas. El resto de carpetas es de solo lectura hasta superar esta fase.
+- Sube cada guardado y comprueba el resultado antes de marcarlo como «Subido».
+- Reanuda lo pendiente al volver la red, al reabrir la app y tras reiniciar.
+- Si el original cambió mientras editabas, conserva las dos versiones.
+
+Los archivos de Office y HTML aún no se editan, porque OneDrive puede modificarlos al recibirlos.
+
+## Cómo protege los cambios
+
+1. El editor trabaja sobre una copia permanente, nunca sobre un temporal.
+2. El cambio se anota en disco antes de subirlo.
+3. Justo antes de subir, se compara la huella del original con la que tenía al abrirlo.
+4. Tras subir, se comprueba que la huella en OneDrive es la de lo enviado.
+5. Las copias ya subidas se borran del móvil tras 7 días sin uso. Las que tienen cambios, nunca.
+
+Desinstalar la app o borrar sus datos sí elimina lo que no se haya subido.
 
 ## Estructura
 
@@ -18,6 +30,7 @@ Gestor de archivos para Android con SMB, FTP y OneDrive. Su requisito principal 
 |---|---|
 | `engine/` | Puente en Go con Rclone 1.76.1: almacenamiento local, OneDrive, SMB y FTP |
 | `app/` | App en Kotlin, sin bibliotecas añadidas |
+| `tests/` | Pruebas de las subidas con cortes simulados en cada paso |
 
 SMB y FTP van en el motor para medir el tamaño real, pero aún no aparecen en la app.
 

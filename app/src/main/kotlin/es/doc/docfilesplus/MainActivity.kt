@@ -1,11 +1,13 @@
 package es.doc.docfilesplus
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -24,14 +26,18 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
-/** Pantalla de diagnóstico de la fase 0.1. No es la interfaz definitiva. */
+/** Pantalla de pruebas de la fase 0. No es la interfaz definitiva. */
 class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var progress: ProgressBar
     private lateinit var connect: Button
     private lateinit var test: Button
+    private lateinit var changes: Button
+    private val workChanged = { render() }
     private lateinit var list: ListView
     private lateinit var adapter: ArrayAdapter<RemoteItem>
+    private var askedNotifications = false
+    private var isResumedNow = false
     private var shownItems: List<RemoteItem>? = null
     private var shownQuestion: Session.Question? = null
     private val dates = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT).withZone(ZoneId.systemDefault())
@@ -44,12 +50,14 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         Session.onChange = ::render
+        Work.listeners.add(workChanged)
         Session.start(this)
         render()
     }
 
     override fun onStop() {
         Session.onChange = null
+        Work.listeners.remove(workChanged)
         super.onStop()
     }
 
@@ -74,11 +82,12 @@ class MainActivity : Activity() {
             text = "Diagnóstico"
             setOnClickListener { diagnostics() }
         }
-        val buttons = LinearLayout(this).apply {
+        changes = Button(this).apply {
+            setOnClickListener { startActivity(Intent(this@MainActivity, ChangesActivity::class.java)) }
+        }
+        fun row(vararg row: Button) = LinearLayout(this).apply {
             setPadding(pad / 2, 0, pad / 2, 0)
-            for (button in listOf(connect, test, info)) {
-                addView(button, LinearLayout.LayoutParams(0, wrap, 1f))
-            }
+            for (button in row) addView(button, LinearLayout.LayoutParams(0, wrap, 1f))
         }
         adapter = object : ArrayAdapter<RemoteItem>(
             this, android.R.layout.simple_list_item_2, android.R.id.text1,
@@ -103,7 +112,8 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 addView(status, LinearLayout.LayoutParams(match, wrap))
                 addView(progress, LinearLayout.LayoutParams(match, wrap))
-                addView(buttons, LinearLayout.LayoutParams(match, wrap))
+                addView(row(connect, changes), LinearLayout.LayoutParams(match, wrap))
+                addView(row(test, info), LinearLayout.LayoutParams(match, wrap))
                 addView(list, LinearLayout.LayoutParams(match, 0, 1f))
             },
         )
@@ -131,6 +141,10 @@ class MainActivity : Activity() {
         connect.isEnabled = busy == null
         test.isEnabled = Session.connected && !waiting
         list.isEnabled = !waiting
+        val unsent = Work.store(this).visible().count {
+            it.state != SyncState.SYNCED && it.state != SyncState.CONFLICT
+        }
+        changes.text = if (unsent == 0) "Cambios" else "Cambios ($unsent sin subir)"
 
         if (shownItems !== Session.items) {
             shownItems = Session.items
@@ -161,7 +175,7 @@ class MainActivity : Activity() {
             Session.connected -> AlertDialog.Builder(this)
                 .setTitle("¿Desconectar OneDrive?")
                 .setMessage("Se borra la sesión de este móvil. Tus archivos no cambian.")
-                .setPositiveButton("Desconectar") { _, _ -> Session.disconnect() }
+                .setPositiveButton("Desconectar") { _, _ -> Session.disconnect(this) }
                 .setNegativeButton("Cancelar", null)
                 .show()
             else -> Session.connect(this)
@@ -173,12 +187,55 @@ class MainActivity : Activity() {
             Session.open(item.path)
             return
         }
+        if (Work.canEdit(item.path)) {
+            edit(item)
+            return
+        }
         AlertDialog.Builder(this)
             .setTitle(item.name)
-            .setMessage("Se descargará para comprobar la lectura y se borrará del móvil al terminar.")
+            .setMessage(
+                "Por ahora solo se editan archivos de ${OneDrive.TEST_FOLDER}, y no los de Office ni HTML.\n\n" +
+                    "Puedes descargarlo para comprobar la lectura. Se borrará del móvil al terminar.",
+            )
             .setPositiveButton("Descargar") { _, _ -> Session.download(this, item) }
             .setNegativeButton("Cancelar", null)
             .show()
+    }
+
+    private fun edit(item: RemoteItem) {
+        // Sin este permiso, la app sube igual, pero no puede avisar en la barra de Android.
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !askedNotifications
+        ) {
+            askedNotifications = true
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+            return
+        }
+        Session.edit(this, item) { work ->
+            // Si la persona ha salido mientras se preparaba, no se abre nada por sorpresa.
+            if (!isResumedNow) return@edit
+            WatchService.start(this)
+            startActivity(Work.editIntent(work))
+        }
+    }
+
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, results: IntArray) {
+        if (results.firstOrNull() != PackageManager.PERMISSION_GRANTED) {
+            show("Sin avisos", "Verás el estado de las subidas solo en «Cambios». Toca otra vez el archivo para abrirlo.")
+        } else {
+            show("Avisos activados", "Toca otra vez el archivo para abrirlo.")
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isResumedNow = true
+    }
+
+    override fun onPause() {
+        isResumedNow = false
+        super.onPause()
     }
 
     private fun confirmTest() {

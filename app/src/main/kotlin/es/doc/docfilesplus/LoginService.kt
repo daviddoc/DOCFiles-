@@ -36,7 +36,7 @@ class LoginService : Service() {
             .setContentIntent(open)
             .setOngoing(true)
             .build()
-        startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        startForeground(2, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         running = this
         // Si la conexión acabó antes de que arrancara el servicio, no hay nada que esperar.
         if (!Session.connecting) stopSelf()
