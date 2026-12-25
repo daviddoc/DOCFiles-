@@ -225,30 +225,75 @@ def _():
     ok("extrae el RAR", until(lambda: set(sh(f"ls {BASE}").split()) - before), sh(f"ls -R {BASE}"))
 
 
-@step("copiar-a-otra-carpeta")
+def at(a):
+    x1, y1, x2, y2 = map(int, re.findall(r"\d+", a["bounds"]))
+    return (x1 + x2) // 2, (y1 + y2) // 2
+
+
+@step("ruta-deslizable")
+def _():
+    pruebas()
+    tap("carpeta")
+    tap("dentro")
+    ok("entra en una subcarpeta", find("cinco.md"))
+    shot("ruta")
+    tap("DOCFiles-pruebas")
+    ok("tocar la ruta sube varias carpetas de una vez", find("destino"))
+
+
+@step("copiar-con-menu-de-carpetas")
 def _():
     pruebas()
     tap("destino")
     tap("Subir una carpeta")
     tap("uno.md", long=True)
-    shot("tira")
+    shot("barra-seleccion")
+    tap("Copiar", long=True)
+    ok("sale el menú con pestañas e historial", find("Historial"))
+    shot("menu-carpetas")
     tap("destino", last=True)
-    shot("dialogo-destino")
-    tap("Copiar", last=True)
-    ok("copia con la tira", until(lambda: exists("destino/uno.md")) and exists("uno.md"))
+    ok("copia en la carpeta elegida", until(lambda: exists("destino/uno.md")) and exists("uno.md"))
     tap("Deshacer")
     ok("deshacer quita la copia", until(lambda: not exists("destino/uno.md")))
 
 
-@step("mover-pegando")
+@step("icono-de-pegar")
 def _():
     pruebas()
+    tap("uno.md", long=True)
+    tap("Copiar")
     tap("Tres.TXT", long=True)
-    tap("Mover a")
+    tap("Cortar")
+    ok("el icono cuenta lo que lleva", find("Pegar: 2 elementos"))
     tap("destino")
-    shot("pegar")
-    tap("Pegar 1 aquí")
-    ok("mueve pegando", until(lambda: exists("destino/Tres.TXT") and not exists("Tres.TXT")))
+    tap("Pegar: 2 elementos")
+    shot("panel-pegar")
+    tap("uno.md", last=True)
+    ok("pega solo el tocado", until(lambda: exists("destino/uno.md")) and exists("Tres.TXT"))
+    if find("Vaciar", wait=2):
+        sh("input keyevent 4")
+    tap("Pegar: 1 elemento", long=True)
+    ok("la pulsación larga pega el resto", until(lambda: exists("destino/Tres.TXT") and not exists("Tres.TXT")))
+    ok("al terminar, el icono desaparece", find("Pegar", part=True, wait=2) is None)
+    sh(f"rm {BASE}/destino/uno.md")
+
+
+@step("favoritos-arrastrar")
+def _():
+    home()
+    tap("Barra lateral")
+    stars = lambda: [x for x in nodes() if x["text"] in ("Móvil", "Download")]
+    first = stars()
+    x, y = at(first[0])
+    x2, y2 = at(first[1])
+    right = int(max(int(re.findall(r"\d+", a["bounds"])[2]) for a in nodes() if a["text"] == "Historial")) - 20
+    sh(f"input swipe {right} {y} {right} {y2 + 10} 1200")
+    time.sleep(1)
+    after = stars()
+    ok("arrastrar cambia el orden de los favoritos", after[0]["text"] == first[1]["text"], str([a["text"] for a in after]))
+    x, y = at(after[0])
+    x2, y2 = at(after[1])
+    sh(f"input swipe {right} {y} {right} {y2 + 10} 1200")
 
 
 @step("renombrar-varios")
@@ -465,14 +510,75 @@ def _():
     print("       ", now)
 
 
+DOCX = """import io,sys,zipfile
+b=io.BytesIO(); z=zipfile.ZipFile(b,"w"); z.writestr("[Content_Types].xml","<Types/>"); z.writestr("word/document.xml",sys.argv[1]); z.close()
+sys.stdout.buffer.write(b.getvalue())"""
+
+
+@step("office-en-servidor")
+def _():
+    make = lambda text: subprocess.run([sys.executable, "-c", DOCX, text], capture_output=True).stdout
+    open("/tmp/acta.docx", "wb").write(make("primera"))
+    subprocess.run("sudo -u prueba cp /tmp/acta.docx /srv/smb/acta.docx", shell=True, check=True)
+    server("MiSMB")
+    tap("acta.docx")
+    lent = lambda: sh(f"ls /sdcard/Android/media/{APP}/editar/*/acta.docx 2>/dev/null")
+    ok("presta el documento a Office por su ruta", until(lambda: "acta.docx" in lent(), 40))
+    path = lent().split()[0].replace("/sdcard", "/storage/emulated/0")
+    told = sh(f"content query --uri content://{APP}.work{path}")
+    ok("le dice la ruta real", f"_data={path}" in told, told)
+    open("/tmp/acta2.docx", "wb").write(make("cambiado en Office"))
+    adb("push", "/tmp/acta2.docx", "/sdcard/acta2.docx")
+    sh(f"cat /sdcard/acta2.docx > {path}")
+    sh("input keyevent 4")
+    same = lambda: subprocess.run("sudo cmp /tmp/acta2.docx /srv/smb/acta.docx", shell=True, capture_output=True).returncode == 0
+    ok("lo guardado en esa copia llega al servidor", until(same, 60))
+    subprocess.run("sudo rm /srv/smb/acta.docx", shell=True)
+
+
 @step("copiar-movil-smb")
 def _():
+    server("MiSMB")
     pruebas()
     tap("carpeta", long=True)
-    shot("tira-con-servidor")
+    tap("Copiar", long=True)
+    shot("menu-con-servidor")
     tap("MiSMB", last=True)
-    tap("Copiar", last=True)
     ok("copia una carpeta al servidor", until(lambda: host("/srv/smb/carpeta/dentro/cinco.md") == "contenido cinco\n" and host("/srv/smb/carpeta/cuatro.md") == "contenido cuatro\n", 40), str(os.listdir("/srv/smb")))
+
+
+@step("progreso")
+def _():
+    subprocess.run("sudo truncate -s 1500M /srv/smb/grande.bin; sudo truncate -s 200M /srv/smb/mediano.bin; sudo chown prueba /srv/smb/*.bin", shell=True, check=True)
+    server("MiSMB")
+    tap("grande.bin", long=True)
+    tap("Seleccionar mediano.bin")
+    tap("Copiar")
+    tap("Barra lateral")
+    tap("Móvil", last=True)
+    tap("Download")
+    tap("DOCFiles-pruebas")
+    tap("destino")
+    tap("Pegar: 2 elementos", long=True)
+    ok("el icono enseña el avance", find("Copias en marcha", part=True, wait=15))
+    time.sleep(3)
+    shot("cuadrado")
+    tap("Copias en marcha", part=True)
+    time.sleep(2)
+    shot("panel-avance")
+    seen = " ".join(x["text"] for x in nodes())
+    ok("el panel da porcentaje y velocidad", "MB/s" in seen and "%" in seen, seen[:300])
+    sh("input keyevent 4")
+    tap("Subir una carpeta")
+    ok("se puede seguir usando la app", find("carpeta", wait=5))
+    if find("Copias en marcha", part=True, wait=2):
+        tap("Copias en marcha", part=True)
+        tap("Cancelar")
+        ok("al cancelar, lo que falta vuelve al icono", find("Pegar", part=True, wait=40))
+    ok("cancelar no deja archivos a medias", until(lambda: not sh(f"find {BASE}/destino -name '.docfiles-parte*'"), 20))
+    ok("el original sigue", os.path.getsize("/srv/smb/grande.bin") == 1500 * 1024 * 1024)
+    subprocess.run("sudo rm /srv/smb/*.bin", shell=True)
+    sh(f"rm -f {BASE}/destino/*.bin")
 
 
 @step("ftps-conectar")
@@ -509,11 +615,11 @@ def _():
 
 @step("mover-smb-ftp")
 def _():
+    server("MiFTP")
     server("MiSMB")
     tap("carpeta", long=True)
-    tap("Mover a")
-    tap("MiFTP", last=True, wait=3) if find("MiFTP", wait=3) else None
-    tap("Mover", last=True)
+    tap("Cortar", long=True)
+    tap("MiFTP", last=True)
     ok("mueve una carpeta de un servidor a otro", until(
         lambda: host("/srv/ftp/carpeta/dentro/cinco.md") == "contenido cinco\n" and not os.path.exists("/srv/smb/carpeta"), 60),
        str((os.listdir("/srv/ftp"), os.listdir("/srv/smb"))))

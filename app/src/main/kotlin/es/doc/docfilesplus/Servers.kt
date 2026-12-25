@@ -210,7 +210,7 @@ class NetDrive(private val server: Server, name: String = server.id) : Rclone(),
 
     private fun sum(path: String): String = Engine.call(
         "operations/hashsumfile",
-        JSONObject().put("fs", fs).put("remote", path).put("hashType", "sha256").put("download", true).put("_group", GROUP),
+        JSONObject().put("fs", fs).put("remote", path).put("hashType", "sha256").put("download", true).put("_group", group),
     ).getString("hash")
 
     /** Tamaño y fecha, o null si no existe. */
@@ -311,9 +311,7 @@ class NetDisk(server: Server) : Disk {
         val part = File(to.parentFile, "${LocalDisk.PART}${UUID.randomUUID()}")
         try {
             Rclone.cancellable(watch) { drive.download(path, part) }
-            val size = part.length()
             if (!part.renameTo(to)) throw IOException("No se ha podido crear «${to.name}»")
-            watch.step(size)
         } finally {
             part.delete()
         }
@@ -323,7 +321,6 @@ class NetDisk(server: Server) : Disk {
         val before = from.lastModified() to from.length()
         Rclone.cancellable(watch) { drive.put(from, to, false) }
         if (before != from.lastModified() to from.length()) throw IOException("«${from.name}» ha cambiado mientras se copiaba")
-        watch.step(before.second)
     }
 }
 

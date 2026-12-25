@@ -129,6 +129,35 @@ fun main() {
         val left = y.syncAll()
         check(left >= 1 && s.content(b.id).readText() == "red 4" && s.get(b.id)!!.state == SyncState.ERROR)
     }
+    test("Office: la copia prestada se recoge entera y se sube") { d ->
+        fun doc(text: String) = java.io.ByteArrayOutputStream().also { o -> java.util.zip.ZipOutputStream(o).use { z ->
+            z.putNextEntry(java.util.zip.ZipEntry("word/document.xml")); z.write(text.toByteArray()); z.closeEntry() } }.toByteArray()
+        val p = "DOCFiles-pruebas/acta.docx"
+        val r = FakeRemote().apply { files[p] = doc("uno") }
+        val out = File(d, "publico"); val s = WorkStore(File(d, "w"))
+        val y = Syncer(s, r, 0, lent = { File(out, it) })
+        val a = y.open(p); val f = y.lend(a)!!
+        check(f.name == "acta.docx" && !y.isDirty(a) && y.lend(a) == f && y.scan() == 0)
+        // A medio guardar: cuenta como pendiente y no se recoge ni se sube.
+        f.writeBytes(doc("dos").copyOf(20)); check(y.isDirty(a) && y.syncAll() == 1 && r.files[p]!!.contentEquals(doc("uno")))
+        check(!y.forget(a.id) && runCatching { y.requireClean("DOCFiles-pruebas") }.isFailure)
+        f.writeBytes(doc("dos")); check(y.syncAll() == 0 && r.files[p]!!.contentEquals(doc("dos")))
+        check(y.open(p).id == a.id && y.lend(s.get(a.id)!!) == f)
+        // Office también puede guardar en otro archivo y cambiarle el nombre.
+        File(f.parentFile, "tmp").let { it.writeBytes(doc("tres")); it.renameTo(f) }
+        check(y.syncAll() == 0 && r.files[p]!!.contentEquals(doc("tres")))
+        // Si lo cambia otro equipo, se conservan los dos.
+        r.files[p] = doc("del pc"); f.writeBytes(doc("cuatro")); y.syncAll()
+        check(r.files[p]!!.contentEquals(doc("del pc")) && r.files.values.any { it.contentEquals(doc("cuatro")) })
+        // Protegido con contraseña (no es un ZIP) o vacío: pasado un rato se recoge, y lo vacío no se sube solo.
+        val b = y.open(p); val g = y.lend(b)!!
+        g.writeBytes(ByteArray(0)); g.setLastModified(System.currentTimeMillis() - 90_000)
+        check(y.syncAll() == 1 && r.files[p]!!.contentEquals(doc("del pc")) && s.get(b.id)!!.state == SyncState.ERROR)
+        g.writeText("cifrado"); g.setLastModified(System.currentTimeMillis() - 90_000)
+        check(y.syncAll() == 0 && String(r.files[p]!!) == "cifrado")
+        y.takeBack(System.currentTimeMillis() + 1000); check(!g.exists() && s.content(b.id).readText() == "cifrado")
+        check(y.lend(s.get(b.id)!!)!!.readText() == "cifrado" && y.forget(b.id) && !g.exists())
+    }
     test("original borrado en OneDrive") { d ->
         val r = FakeRemote().apply { files[P] = "uno".toByteArray() }
         val s = WorkStore(d); val y = Syncer(s, r, 0)

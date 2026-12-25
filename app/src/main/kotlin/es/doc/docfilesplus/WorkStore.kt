@@ -62,6 +62,10 @@ class WorkStore(private val root: File) {
     fun base(id: String) = File(folder(id), "original")
     fun incoming(id: String) = File(folder(id), "recibido")
 
+    /** Lo que llega de la copia prestada a Office, y la fecha y el tamaño de lo último que se recogió de ella. */
+    fun returned(id: String) = File(folder(id), "devuelto")
+    fun returnedMark(id: String) = File(folder(id), "prestado")
+
     fun newId(): String = UUID.randomUUID().toString().also { folder(it).mkdirs() }
 
     @Synchronized

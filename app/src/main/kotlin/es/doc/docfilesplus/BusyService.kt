@@ -56,7 +56,7 @@ class BusyService : Service() {
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setProgress(0, 0, true)
+            .setProgress(100, Browser.percent ?: 0, Browser.percent == null)
             .addAction(Notification.Action.Builder(null, "Cancelar", cancel).build())
             .build()
     }

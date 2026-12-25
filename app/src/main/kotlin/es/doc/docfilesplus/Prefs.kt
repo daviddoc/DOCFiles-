@@ -70,9 +70,8 @@ object Prefs {
     fun clearHistory() { history = emptyList(); save() }
     fun toggleFavorite(path: String) { favorites = if (path in favorites) favorites - path else favorites + path; save() }
 
-    fun moveFavorite(path: String, by: Int) {
+    fun moveFavorite(path: String, to: Int) {
         val from = favorites.indexOf(path)
-        val to = from + by
         if (from < 0 || to !in favorites.indices) return
         favorites = favorites.toMutableList().apply { add(to, removeAt(from)) }
         save()

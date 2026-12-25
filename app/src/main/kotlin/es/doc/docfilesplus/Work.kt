@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.webkit.MimeTypeMap
+import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
 
 /** Une el sincronizador con Android. */
@@ -23,6 +24,7 @@ object Work {
     private const val JOB_NOW = 1
     private const val JOB_REVIEW = 2
     private const val REVIEW_MS = 15 * 60 * 1000L
+    private const val LENT_MS = 24 * 60 * 60 * 1000L
     private const val KEEP_MS = 7 * 24 * 60 * 60 * 1000L
 
     private val main = Handler(Looper.getMainLooper())
@@ -39,7 +41,13 @@ object Work {
         Servers.load(context)
         val store = WorkStore(context.applicationContext.filesDir.resolve("trabajo"))
         store.removeUnfinished()
-        (store to Syncer(store, OneDrive, device = deviceName(context), others = Servers::remoteFor) { notifyChange() }).also { instance = it }
+        (store to Syncer(store, OneDrive, device = deviceName(context), others = Servers::remoteFor, lent = { id -> lentFolder(context)?.resolve(id) }) { notifyChange() }).also { instance = it }
+    }
+
+    /** Carpeta de la app que otras apps pueden ver. Solo para documentos de Office de una nube o un servidor. */
+    fun lentFolder(context: Context): File? {
+        @Suppress("DEPRECATION")
+        return context.applicationContext.externalMediaDirs.firstOrNull()?.resolve("editar")
     }
 
     private fun remote(path: String): Remote =
@@ -74,6 +82,7 @@ object Work {
         Engine.start(context)
         val left = syncer(context).syncAll()
         syncer(context).cleanUp(System.currentTimeMillis() - KEEP_MS)
+        syncer(context).takeBack(System.currentTimeMillis() - LENT_MS)
         return left
     }
 
@@ -135,7 +144,8 @@ object Work {
     fun openEditor(activity: Activity, item: WorkItem, choose: Boolean) {
         val editable = canEdit(item.full())
         if (editable) WatchService.start(activity)
-        val uri = Uri.Builder().scheme("content").authority(WorkProvider.AUTHORITY)
+        val lent = if (editable && Office.isModern(item.name)) runCatching { syncer(activity).lend(item) }.getOrNull() else null
+        val uri = lent?.let { WorkProvider.disk(it) } ?: Uri.Builder().scheme("content").authority(WorkProvider.AUTHORITY)
             .appendPath(item.id).appendPath(item.name).build()
         launch(activity, uri, item.name, editable, choose)
     }

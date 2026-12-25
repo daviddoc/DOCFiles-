@@ -34,7 +34,6 @@ open class CloudStore(override val id: String, override val label: String, priva
                 throw IOException("«${to.name}» no ha llegado bien. Inténtalo de nuevo.")
             }
             if (!part.renameTo(to)) throw IOException("No se ha podido crear «${to.name}»")
-            watch.step(state.size)
         } finally {
             part.delete()
         }
@@ -66,7 +65,6 @@ open class CloudStore(override val id: String, override val label: String, priva
         if (!same || from.lastModified() != modified || from.length() != sent.size) {
             throw IOException("«${Paths.name(to)}» no ha llegado bien a $label. El original sigue en su sitio.")
         }
-        watch.step(sent.size)
     }
 
     private fun sameDocument(from: File, to: String): Boolean {

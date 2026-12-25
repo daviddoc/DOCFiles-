@@ -45,6 +45,9 @@ object Office {
     }
 
     /** ¿Tienen los dos el mismo contenido? Ante la duda, no. */
+    /** ¿Está el documento entero? Mientras se guarda puede verse a medias. */
+    fun isWhole(file: File) = !parts(file).isNullOrEmpty()
+
     fun sameContent(a: File, b: File): Boolean {
         val left = parts(a) ?: return false
         return left == parts(b)

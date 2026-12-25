@@ -27,6 +27,14 @@ class WorkProvider : ContentProvider() {
     /** Archivo del propio dispositivo: /disco/sitio/ruta. El editor escribe directamente en él. */
     private fun onDisk(uri: Uri): File? {
         val parts = uri.pathSegments
+        if (parts.firstOrNull() == "storage") {
+            val file = File("/" + parts.joinToString("/"))
+            Disks.refresh(context!!)
+            val roots = Disks.local.map { it.root } + listOfNotNull(Work.lentFolder(context!!))
+            if (".." in parts || roots.none { file.path.startsWith(it.path + "/") } || !file.isFile) throw FileNotFoundException("El archivo ya no está ahí")
+            return file
+        }
+        // Direcciones que dio la 1.1 y que algún editor puede recordar.
         if (parts.firstOrNull() != DISK || parts.size < 3) return null
         Disks.refresh(context!!)
         val file = Disks.find("${parts[1]}:")?.file(parts.drop(2).joinToString("/"))
@@ -45,8 +53,13 @@ class WorkProvider : ContentProvider() {
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        OpenLog.add(this, "abre en modo «$mode»", uri)
         onDisk(uri)?.let { file ->
-            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode) and ParcelFileDescriptor.MODE_CREATE.inv())
+            val flags = ParcelFileDescriptor.parseMode(mode) and ParcelFileDescriptor.MODE_CREATE.inv()
+            val app = context!!.applicationContext
+            val lent = Work.lentFolder(app)?.let { file.path.startsWith(it.path + "/") } == true
+            if (mode == "r" || !lent) return ParcelFileDescriptor.open(file, flags)
+            return ParcelFileDescriptor.open(file, flags, handler) { WatchService.changed(app) }
         }
         shared(uri)?.let { file ->
             if (mode != "r") throw SecurityException("Solo lectura")
@@ -67,17 +80,23 @@ class WorkProvider : ContentProvider() {
     override fun query(
         uri: Uri, projection: Array<String>?, selection: String?, args: Array<String>?, order: String?,
     ): Cursor? {
-        val (name, size) = runCatching {
-            (onDisk(uri) ?: shared(uri))?.let { it.name to it.length() }
-                ?: item(uri).let { it.name to Work.store(context!!).content(it.id).length() }
+        OpenLog.add(this, "pregunta por ${projection?.joinToString() ?: "todo"}", uri)
+        val disk = runCatching { onDisk(uri) }.getOrNull()
+        val (name, file) = runCatching {
+            (disk ?: shared(uri))?.let { it.name to it } ?: item(uri).let { it.name to Work.store(context!!).content(it.id) }
         }.getOrNull() ?: return null
-        val columns = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        val columns = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE, DATA)
         return MatrixCursor(columns, 1).apply {
             addRow(
                 columns.map {
                     when (it) {
                         OpenableColumns.DISPLAY_NAME -> name
-                        OpenableColumns.SIZE -> size
+                        OpenableColumns.SIZE -> file.length()
+                        // Office lo necesita para guardar en el sitio; si no, solo ofrece hacer una copia.
+                        DATA -> disk?.path
+                        "last_modified" -> file.lastModified()
+                        "date_modified" -> file.lastModified() / 1000
+                        "mime_type" -> Work.mimeType(name)
                         else -> null
                     }
                 },
@@ -92,12 +111,33 @@ class WorkProvider : ContentProvider() {
     companion object {
         const val SHARE = "compartir"
         const val DISK = "disco"
+        private const val DATA = "_data"
 
         private fun uri(parts: List<String>): Uri =
             Uri.Builder().scheme("content").authority(AUTHORITY).apply { parts.forEach(::appendPath) }.build()
 
-        fun disk(path: String) = uri(listOf(DISK, Paths.place(path)) + Paths.raw(path).split('/'))
+        /** La dirección lleva la ruta real, que es lo que buscan Office y otros editores. */
+        fun disk(file: File) = uri(file.path.trim('/').split('/'))
+        fun disk(path: String) = disk(Disks.of(path).file(Paths.raw(path))!!)
         fun share(file: File) = uri(listOf(SHARE) + file.path.substringAfter("/$SHARE/").split('/'))
         const val AUTHORITY = "es.doc.docfilesplus.work"
     }
+}
+
+/** Lo que piden las apps de Microsoft al abrir un archivo, por si hay que averiguar por qué no dejan editarlo. */
+object OpenLog {
+    private val lines = ArrayDeque<String>()
+
+    fun add(provider: ContentProvider, what: String, uri: Uri) {
+        val who = provider.callingPackage ?: return
+        if (!who.startsWith("com.microsoft")) return
+        val granted = provider.context!!.checkCallingUriPermission(uri, android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == 0
+        val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date())
+        synchronized(lines) {
+            lines += "$time ${who.substringAfterLast('.')} $what (.${Paths.extension(uri.lastPathSegment.orEmpty())}, puede escribir: ${if (granted) "sí" else "no"})"
+            while (lines.size > 40) lines.removeFirst()
+        }
+    }
+
+    fun text() = synchronized(lines) { lines.joinToString("\n") }
 }

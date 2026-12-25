@@ -48,9 +48,15 @@ class Syncer(
     device: String = "móvil",
     /** Servidores de red, por su identificador. null si la cuenta es de [remote]. */
     private val others: (account: String) -> Remote? = { null },
+    /**
+     * Carpeta a la vista de otras apps para prestar un documento, o null. Office solo guarda en el sitio
+     * si puede llegar al archivo por su ruta. La copia de trabajo sigue siendo la privada.
+     */
+    private val lent: (id: String) -> File? = { null },
     private val onChange: () -> Unit = {},
 ) {
     private val lock = Any()
+    private val lentLock = Any()
     private fun remoteOf(item: WorkItem) = others(item.account) ?: remote
 
     /** Nombre del dispositivo apto para un archivo de OneDrive. */
@@ -106,8 +112,69 @@ class Syncer(
         }
     }
 
+    private fun lentFile(item: WorkItem): File? = lent(item.id)?.listFiles()
+        ?.filter { it.isFile && it.name[0] !in ".~" && Paths.extension(it.name) == Paths.extension(item.name) }
+        ?.maxByOrNull { it.lastModified() }
+
+    private fun mark(file: File) = "${file.lastModified()} ${file.length()}"
+
+    /** Presta el documento con su nombre. Si el editor lo tiene a medio guardar, devuelve el que ya hay. */
+    fun lend(item: WorkItem): File? = synchronized(lentLock) {
+        val folder = lent(item.id) ?: return null
+        val there = lentFile(item)
+        if (there != null && (!collect(item) || there.name == item.name && sha256(there) == sha256(store.content(item.id)))) return there
+        folder.mkdirs()
+        val temp = File(folder, ".nuevo")
+        store.content(item.id).copyTo(temp, overwrite = true)
+        val file = File(folder, item.name)
+        if (!temp.renameTo(file)) throw IOException("No se ha podido preparar el documento")
+        if (there != null && there != file) there.delete()
+        store.returnedMark(item.id).writeText(mark(file))
+        file
+    }
+
+    /**
+     * Recoge lo que el editor haya guardado en la copia prestada. Devuelve false si hay algo
+     * que todavía no se puede recoger: entonces el archivo cuenta como pendiente.
+     */
+    private fun collect(item: WorkItem): Boolean = synchronized(lentLock) {
+        val there = lentFile(item) ?: return true
+        val note = store.returnedMark(item.id)
+        val seen = mark(there)
+        if (note.isFile && note.readText() == seen) return true
+        val age = System.currentTimeMillis() - there.lastModified()
+        if (age in 0 until settleMs) return false
+        val temp = store.returned(item.id)
+        there.inputStream().use { input ->
+            FileOutputStream(temp).use { output ->
+                input.copyTo(output)
+                output.fd.sync()
+            }
+        }
+        // Un documento con contraseña nunca parece entero: pasado un minuto se recoge igual, para no perderlo.
+        if (mark(there) != seen || !Office.isWhole(temp) && age in 0 until WAIT_WHOLE) {
+            temp.delete()
+            return false
+        }
+        if (sha256(temp) == sha256(store.content(item.id))) temp.delete() else WorkStore.replace(temp, store.content(item.id))
+        note.writeText(seen)
+        true
+    }
+
+    /** Retira las copias prestadas que ya están recogidas y no se tocan desde [olderThan]. */
+    fun takeBack(olderThan: Long) {
+        for (item in store.list()) synchronized(lentLock) {
+            val there = lentFile(item)
+            if (there != null && item.state == SyncState.SYNCED && maxOf(item.updated, there.lastModified()) < olderThan && collect(item)) {
+                lent(item.id)?.deleteRecursively()
+                store.returnedMark(item.id).delete()
+            }
+        }
+    }
+
     /** ¿Hay algo que la persona podría perder si se borrase la copia? */
     fun isDirty(item: WorkItem): Boolean {
+        if (!collect(item)) return true
         val file = store.content(item.id)
         return file.isFile && sha256(file) != item.syncedSha
     }
@@ -116,6 +183,7 @@ class Syncer(
     private val clean = HashMap<String, Triple<Long, Long, String>>()
 
     private fun looksDirty(item: WorkItem): Boolean {
+        if (!collect(item)) return true
         val file = store.content(item.id)
         val seen = Triple(file.lastModified(), file.length(), item.syncedSha)
         if (clean[item.id] == seen) return false
@@ -208,6 +276,7 @@ class Syncer(
     fun forget(id: String, force: Boolean = false): Boolean = synchronized(lock) {
         val item = store.get(id) ?: return true
         if (!force && isDirty(item)) return false
+        lent(id)?.deleteRecursively()
         store.delete(id)
         clean.remove(id)
         onChange()
@@ -348,6 +417,7 @@ class Syncer(
 
     /** Copia estable del contenido, o null si el editor aún está escribiendo. */
     private fun takeSnapshot(item: WorkItem): String? {
+        if (!collect(item)) return null
         val content = store.content(item.id)
         if (!content.isFile) throw IOException("Falta la copia de trabajo en el móvil")
         val modified = content.lastModified()
@@ -370,6 +440,8 @@ class Syncer(
     private fun save(item: WorkItem): WorkItem = store.save(item).also { onChange() }
 
     companion object {
+        private const val WAIT_WHOLE = 60_000L
+
         fun sha256(file: File): String {
             val digest = MessageDigest.getInstance("SHA-256")
             file.inputStream().use { input ->

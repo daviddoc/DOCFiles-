@@ -168,6 +168,61 @@ class KindView(context: Context) : View(context) {
     }
 }
 
+/** Icono de la cabecera: cuántas cosas hay por pegar o, mientras se copian, un cuadrado que se llena. */
+class ClipView(context: Context) : View(context) {
+    private var count = 0
+    private var percent: Int? = null
+    private val unit = context.resources.displayMetrics.density
+    private val icon = context.getDrawable(R.drawable.ic_paste)!!.mutate().apply { setTint(Ui.TEXT) }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.ACCENT }
+    private val back = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.CHIP }
+    private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.6f * unit; color = Ui.ACCENT }
+    private val letters = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
+    private val box = RectF()
+    private val shape = android.graphics.Path()
+
+    fun show(count: Int, percent: Int?) {
+        if (this.count == count && this.percent == percent && contentDescription != null) return
+        this.count = count
+        this.percent = percent
+        contentDescription = if (percent != null) "Copias en marcha: $percent por ciento" else "Pegar: ${Browser.count(count)}"
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val x = width / 2f
+        val y = height / 2f
+        val now = percent
+        if (now != null) {
+            box.set(x - 17 * unit, y - 17 * unit, x + 17 * unit, y + 17 * unit)
+            shape.reset()
+            shape.addRoundRect(box, 7 * unit, 7 * unit, android.graphics.Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(shape)
+            canvas.drawRect(box, back)
+            canvas.drawRect(box.left, box.bottom - box.height() * now / 100f, box.right, box.bottom, fill)
+            canvas.restore()
+            canvas.drawRoundRect(box, 7 * unit, 7 * unit, border)
+            letters.textSize = 11.5f * unit
+            canvas.drawText("$now%", x, y + 4 * unit, letters)
+        } else {
+            val h = (12 * unit).toInt()
+            icon.setBounds(x.toInt() - h, y.toInt() - h, x.toInt() + h, y.toInt() + h)
+            icon.draw(canvas)
+        }
+        if (count > 0) {
+            letters.textSize = 11f * unit
+            val text = if (count > 99) "99+" else "$count"
+            val half = maxOf(8 * unit, letters.measureText(text) / 2 + 4 * unit)
+            val cx = x + 14 * unit
+            val cy = y - 13 * unit
+            box.set(cx - half, cy - 8 * unit, cx + half, cy + 8 * unit)
+            canvas.drawRoundRect(box, 8 * unit, 8 * unit, fill)
+            canvas.drawText(text, cx, cy + 4 * unit, letters)
+        }
+    }
+}
+
 /** Deslizar en horizontal cambia de pestaña; en vertical, se desplaza la lista. */
 class SwipeLayout(context: Context, private val onSwipe: (right: Boolean) -> Unit) : FrameLayout(context) {
     private val slop = ViewConfiguration.get(context).scaledTouchSlop

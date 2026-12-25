@@ -47,7 +47,7 @@ class SettingsActivity : Activity() {
             val options = Prefs.TabsPlace.entries
             choose("Pestañas", options.map(::place), Prefs.tabsPlace.ordinal) { Prefs.tabsPlace = options[it] }
         }
-        number("Carpetas del historial en la tira", Prefs.stripHistory, (0..10).toList()) { Prefs.stripHistory = it }
+        number("Carpetas del historial al copiar o cortar", Prefs.stripHistory, (0..10).toList()) { Prefs.stripHistory = it }
         switch("Conexiones en la barra lateral", Prefs.showConnections) { Prefs.showConnections = it }
         switch("Carpetas primero", Prefs.foldersFirst) { Prefs.foldersFirst = it }
         switch("Mostrar los ocultos", Prefs.showHidden) { Prefs.showHidden = it }
@@ -175,7 +175,7 @@ class SettingsActivity : Activity() {
                 OneDrive: ${if (Session.connected) "conectado" else "no conectado"}
                 Nombre en los conflictos: ${Work.deviceName(app)}
                 ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}
-            """.trimIndent()
+            """.trimIndent() + OpenLog.text().let { if (it.isEmpty()) "" else "\n\nLo último que ha pedido Office:\n$it" }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 AlertDialog.Builder(this).setTitle("Diagnóstico").setMessage(text)

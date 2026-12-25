@@ -58,7 +58,10 @@ class MainActivity : Activity() {
     private lateinit var list: ListView
     private lateinit var notice: LinearLayout
     private lateinit var snackBar: LinearLayout
-    private lateinit var strip: HorizontalScrollView
+    private lateinit var crumbs: HorizontalScrollView
+    private lateinit var clipButton: ClipView
+    private var panel: Panel? = null
+    private var dragging = false
     private lateinit var bar: LinearLayout
     private lateinit var filterBar: LinearLayout
     private lateinit var filterText: EditText
@@ -164,17 +167,32 @@ class MainActivity : Activity() {
         }
         upButton = Ui.button(this, R.drawable.ic_up, "Subir una carpeta") { Browser.up() }
         cancelButton = Ui.chip(this, "Cancelar", 0) { Browser.cancel() }
+        crumbs = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            isHorizontalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(18))
+        }
+        clipButton = ClipView(this).apply {
+            background = Ui.ripple(0, dp(24).toFloat())
+            setOnClickListener { togglePanel(Panel.Kind.CLIPS) }
+            setOnLongClickListener {
+                if (Browser.clips.isNotEmpty() && isReady(Browser.path)) Browser.paste(this@MainActivity, Browser.path) else togglePanel(Panel.Kind.CLIPS)
+                true
+            }
+        }
         val top = row(56).apply {
             addView(menuButton, square)
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(4), dp(4), dp(4), dp(4))
+                addView(crumbs, LinearLayout.LayoutParams(Ui.MATCH, dp(32)))
                 addView(title)
                 addView(subtitle)
                 setOnClickListener { if (inSelection()) selectionMenu(it) }
             }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
             addView(cancelButton, LinearLayout.LayoutParams(Ui.WRAP, dp(40)))
-            addView(upButton, LinearLayout.LayoutParams(dp(52), dp(52)))
+            addView(clipButton, LinearLayout.LayoutParams(dp(52), dp(52)))
+            addView(upButton, LinearLayout.LayoutParams(dp(46), dp(52)))
         }
         fun scroller() = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -212,7 +230,6 @@ class MainActivity : Activity() {
             setPadding(dp(16), 0, dp(6), 0)
             visibility = View.GONE
         }
-        strip = scroller().apply { isFillViewport = false }
         bar = row(56)
         filterText = EditText(this).apply {
             hint = "Filtrar esta carpeta"
@@ -245,7 +262,7 @@ class MainActivity : Activity() {
             for (v in listOf(top, topTabs)) addView(v, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
             addView(progress, LinearLayout.LayoutParams(Ui.MATCH, dp(3)))
             addView(pages, LinearLayout.LayoutParams(Ui.MATCH, 0, 1f))
-            for (v in listOf(snackBar, strip, bottomTabs, bar, filterBar)) addView(v, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+            for (v in listOf(snackBar, bottomTabs, bar, filterBar)) addView(v, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
         }
         root = FrameLayout(this).apply { addView(column) }
         setContentView(root)
@@ -280,12 +297,13 @@ class MainActivity : Activity() {
         subtitle.visibility = if (subtitle.text.isEmpty()) View.GONE else View.VISIBLE
         renderTabs(connected)
         renderList(connected, items)
-        renderStrip(connected)
+        renderClips()
         renderBar(connected, s)
         renderSnack()
-        cancelButton.visibility = if (Browser.canCancel) View.VISIBLE else View.GONE
+        // Las copias se cancelan desde su propio panel.
+        cancelButton.visibility = if (Browser.canCancel && Browser.moving.isEmpty()) View.VISIBLE else View.GONE
         if (sidebar != null) fillSidebar()
-        val busy = Session.busy != null || Session.connecting || Browser.busy != null || Browser.isLoading || Browser.searching
+        val busy = Session.busy != null || Session.connecting || Browser.busyHere != null || Browser.isLoading || Browser.searching
         progress.visibility = if (busy) View.VISIBLE else View.INVISIBLE
 
         Session.authUrl?.takeIf { isResumedNow }?.let {
@@ -319,6 +337,8 @@ class MainActivity : Activity() {
         menuButton.setImageResource(if (s != null) R.drawable.ic_close else R.drawable.ic_menu)
         menuButton.contentDescription = if (s != null) "Quitar la selección" else "Barra lateral"
         upButton.visibility = if (!Paths.isRoot(Browser.path)) View.VISIBLE else View.INVISIBLE
+        title.visibility = if (s != null) View.VISIBLE else View.GONE
+        crumbs.visibility = if (s != null) View.GONE else View.VISIBLE
         if (s != null) {
             val chosen = s.items.values
             title.text = if (chosen.size == 1) "1 seleccionado  ▾" else "${chosen.size} seleccionados  ▾"
@@ -326,14 +346,220 @@ class MainActivity : Activity() {
             subtitle.text = if (files.isEmpty()) "Toca para elegir por tipo" else size(files.sumOf { it.size })
             return
         }
-        title.text = Disks.label(Browser.path)
+        renderCrumbs()
         val folders = items.count { it.isDir }
-        subtitle.text = Browser.busy ?: when {
+        subtitle.text = Browser.busyHere ?: when {
             !connected -> ""
             Browser.searching -> "${items.size} encontrados, buscando…"
             Browser.found != null -> "${items.size} encontrados"
             Browser.isKnown -> plural(folders, "carpeta") + ", " + plural(items.size - folders, "archivo")
             else -> ""
+        }
+    }
+
+    /** La ruta entera: cada carpeta se toca para ir a ella y la fila se desliza. */
+    private fun renderCrumbs() {
+        val path = Browser.path
+        if (!redraw(crumbs, path to Disks.label("${Paths.place(path)}:"))) return
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val steps = generateSequence(path) { if (Paths.isRoot(it)) null else Paths.parent(it) }.toList().asReversed()
+        steps.forEachIndexed { i, step ->
+            val here = i == steps.lastIndex
+            if (i > 0) row.addView(Ui.text(this, "›", 16f, Ui.DIM))
+            row.addView(Ui.text(this, Disks.label(step), 16f, if (here) Ui.TEXT else Ui.DIM).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                maxLines = 1
+                setPadding(dp(if (i == 0) 2 else 7), 0, dp(7), 0)
+                background = Ui.ripple(0, dp(8).toFloat())
+                setOnClickListener { if (!here) Browser.go(step) else Browser.reload() }
+                setOnLongClickListener {
+                    menu(
+                        it,
+                        "Abrir en otra pestaña" to { Browser.addTab(step) },
+                        if (step in Prefs.favorites) null else "Añadir a favoritos" to { Prefs.toggleFavorite(step); render() },
+                        "Copiar ruta" to { copyPath(listOf(step)) },
+                    )
+                    true
+                }
+            }, LinearLayout.LayoutParams(Ui.WRAP, Ui.MATCH))
+        }
+        crumbs.removeAllViews()
+        crumbs.addView(row, ViewGroup.LayoutParams(Ui.WRAP, Ui.MATCH))
+        crumbs.post { crumbs.fullScroll(View.FOCUS_RIGHT) }
+    }
+
+    private fun copyPath(paths: List<String>) {
+        getSystemService(ClipboardManager::class.java)
+            .setPrimaryClip(ClipData.newPlainText("Ruta", paths.joinToString("\n") { Disks.find(it)?.file(Paths.raw(it))?.path ?: Disks.show(it) }))
+        Browser.snack = Browser.Snack("Ruta copiada", null)
+        render()
+    }
+
+    // ---------- copiar y pegar ----------
+
+    private fun renderClips() {
+        clipButton.show(Browser.clips.size, Browser.percent)
+        clipButton.visibility = if (Browser.clips.isEmpty() && Browser.moving.isEmpty()) View.GONE else View.VISIBLE
+        val open = panel ?: return
+        if (open.kind == Panel.Kind.CLIPS && Browser.clips.isEmpty() && Browser.moving.isEmpty()) return closePanel()
+        fillPanel(open)
+    }
+
+    private fun togglePanel(kind: Panel.Kind, added: List<Browser.Clip> = emptyList()) {
+        if (panel != null) return closePanel()
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, dp(8)) }
+        val scroll = object : ScrollView(this) {
+            override fun onMeasure(width: Int, height: Int) =
+                super.onMeasure(width, View.MeasureSpec.makeMeasureSpec(root.height * 65 / 100, View.MeasureSpec.AT_MOST))
+        }.apply {
+            background = android.graphics.drawable.GradientDrawable().apply { setColor(Ui.CHIP); cornerRadius = dp(14).toFloat() }
+            clipToOutline = true
+            elevation = dp(12).toFloat()
+            isClickable = true
+            addView(body)
+        }
+        val top = kind == Panel.Kind.CLIPS
+        val shade = FrameLayout(this).apply {
+            setBackgroundColor(0x88000000.toInt())
+            setOnClickListener { closePanel() }
+            addView(scroll, FrameLayout.LayoutParams(minOf(dp(400), root.width - dp(20)), Ui.WRAP, (if (top) Gravity.TOP else Gravity.BOTTOM) or Gravity.END).apply {
+                setMargins(dp(10), dp(62), dp(10), dp(66))
+            })
+        }
+        root.addView(shade)
+        panel = Panel(kind, shade, body, added).also(::fillPanel)
+        shade.alpha = 0f
+        shade.animate().alpha(1f).setDuration(110).start()
+    }
+
+    private fun closePanel() {
+        panel?.let { root.removeView(it.shade); drawn.remove(it.body) }
+        panel = null
+    }
+
+    private fun fillPanel(open: Panel) {
+        val body = open.body
+        fun heading(text: String) = Ui.text(this, text, 14f, Ui.DIM).apply { setPadding(dp(16), dp(10), dp(16), dp(4)) }.also(body::addView)
+        /** Nombre arriba y, debajo, dónde está. */
+        fun entry(icon: Int, name: String, below: String, action: (() -> Unit)?, end: View?): Pair<TextView, LinearLayout> {
+            val note = Ui.text(this, below, 13f, Ui.DIM).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.MIDDLE }
+            val texts = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(Ui.text(context, name, 15.5f).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE })
+                addView(note)
+            }
+            body.addView(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(56)
+                setPadding(dp(16), dp(5), dp(4), dp(5))
+                if (action != null) {
+                    background = Ui.ripple(0)
+                    setOnClickListener { action() }
+                }
+                addView(android.widget.ImageView(context).apply { setImageResource(icon); imageTintList = ColorStateList.valueOf(Ui.DIM) },
+                    LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(14) })
+                addView(texts, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+                end?.let { addView(it, LinearLayout.LayoutParams(dp(48), dp(48))) }
+            })
+            return note to texts
+        }
+
+        if (open.kind == Panel.Kind.PLACES) {
+            if (!redraw(body, "lugares")) return
+            fun places(label: String, icon: Int, paths: List<String>) {
+                if (paths.isEmpty()) return
+                heading(label)
+                for (path in paths) {
+                    entry(icon, Disks.label(path), Disks.show(path), {
+                        closePanel()
+                        Browser.paste(this, path, open.added)
+                    }, Ui.button(this, R.drawable.ic_enter, "Ir a ${Disks.label(path)} sin pegar") {
+                        closePanel()
+                        val index = Browser.tabs.indexOfFirst { it.path == path }
+                        if (index >= 0) Browser.show(index) else Browser.go(path)
+                    })
+                }
+            }
+            heading(if (open.added.all { it.move }) "Toca una carpeta para mover ahí ${Browser.count(open.added.size)}" else "Toca una carpeta para copiar ahí ${Browser.count(open.added.size)}")
+            places("Pestañas", R.drawable.ic_tab, Browser.tabs.map { it.path }.distinct().filter { it != Browser.path })
+            places("Historial", R.drawable.ic_history, Browser.recent())
+            return
+        }
+
+        val moving = Browser.moving.toList()
+        val clips = Browser.clips.toList()
+        if (redraw(body, moving to clips)) {
+            body.removeAllViews()
+            open.live.clear()
+            if (moving.isNotEmpty()) {
+                open.total = heading("")
+                for (row in moving.take(MAX_ROWS)) {
+                    val item = row.clip.item
+                    val (note, texts) = entry(if (row.clip.move) R.drawable.ic_cut else R.drawable.ic_copy, item.name, "", null, null)
+                    val line = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                        max = 100
+                        progressTintList = ColorStateList.valueOf(Ui.ACCENT)
+                    }
+                    texts.addView(line, LinearLayout.LayoutParams(Ui.MATCH, dp(6)).apply { marginEnd = dp(12); topMargin = dp(3) })
+                    open.live[row] = note to line
+                }
+                if (moving.size > MAX_ROWS) heading("y ${moving.size - MAX_ROWS} más")
+                body.addView(Ui.chip(this, "Cancelar", R.drawable.ic_close, Ui.SURFACE) { Browser.cancelMoving() }, LinearLayout.LayoutParams(Ui.WRAP, dp(44)).apply { setMargins(dp(14), dp(6), dp(14), dp(6)); marginStart = dp(14) })
+            }
+            if (clips.isNotEmpty()) {
+                if (moving.isNotEmpty()) body.addView(Ui.line(this))
+                heading("Toca uno para pegarlo en «${Disks.label(Browser.path)}»")
+                for (clip in clips.take(MAX_ROWS)) {
+                    entry(if (clip.move) R.drawable.ic_cut else R.drawable.ic_copy, clip.item.name, Disks.show(Paths.parent(clip.item.path)), {
+                        if (isReady(Browser.path)) Browser.paste(this, Browser.path, listOf(clip))
+                    }, Ui.button(this, R.drawable.ic_close, "Quitar ${clip.item.name}") { Browser.dropClips(listOf(clip)) })
+                }
+                if (clips.size > MAX_ROWS) heading("y ${clips.size - MAX_ROWS} más")
+                body.addView(LinearLayout(this).apply {
+                    setPadding(dp(14), dp(8), dp(6), dp(4))
+                    addView(Ui.chip(context, "Pegar todo aquí", 0, Ui.ACCENT) {
+                        if (isReady(Browser.path)) Browser.paste(this@MainActivity, Browser.path)
+                    })
+                    addView(Ui.chip(context, "Vaciar", R.drawable.ic_delete, Ui.SURFACE) { Browser.dropClips(clips) })
+                })
+            }
+        }
+        // El avance se escribe encima, sin rehacer las filas.
+        if (moving.isNotEmpty()) {
+            val rest = Browser.left ?: 0
+            val speed = Browser.speed
+            open.total?.text = listOfNotNull(
+                "${Browser.percent} %",
+                if (speed > 0) "${speed(speed)}" else null,
+                if (speed > 0 && rest > 0) "quedan ${duration(rest / speed)}" else null,
+            ).joinToString("   ·   ")
+            for ((row, views) in open.live) {
+                views.second.progress = row.percent
+                views.first.text = when {
+                    row.total < 0 -> "Calculando el tamaño…"
+                    row.from < 0 -> "En espera, ${size(row.total)}"
+                    row.total == 0L -> "En marcha"
+                    else -> "${size(row.done)} de ${size(row.total)}   ·   ${row.percent} %   ·   ${speed(speed)}"
+                }
+            }
+        }
+    }
+
+    private fun speed(bytes: Long) = String.format(java.util.Locale.getDefault(), "%.1f MB/s", bytes / 1e6)
+    private fun duration(seconds: Long) = when {
+        seconds < 60 -> "${maxOf(seconds, 1)} s"
+        seconds < 3600 -> "${seconds / 60} min"
+        else -> "${seconds / 3600} h ${seconds % 3600 / 60} min"
+    }
+
+    /** Copiar o cortar. Con pulsación larga, elige además dónde pegarlo. */
+    private fun clipSelection(move: Boolean, choose: Boolean) {
+        val added = Browser.clip(move)
+        if (added.isEmpty()) return
+        if (choose) togglePanel(Panel.Kind.PLACES, added)
+        else {
+            Browser.snack = Browser.Snack("${if (move) "Cortado" else "Copiado"}: ${Browser.count(added.size)}. Mantén pulsado el icono de arriba para pegar", null)
+            render()
         }
     }
 
@@ -420,74 +646,11 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderStrip(connected: Boolean) {
-        val s = Browser.selection
-        strip.visibility = if (connected && s != null) View.VISIBLE else View.GONE
-        if (s == null || !connected) return
-        val here = inSelection()
-        val targets = if (here) Browser.destinations() else emptyList()
-        if (!redraw(strip, listOf(here, s.move, s.items.size, targets))) return
-        val row = LinearLayout(this).apply { setPadding(dp(10), dp(8), dp(2), dp(8)) }
-        val group = LinearLayout(this).apply {
-            background = android.graphics.drawable.GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.parseColor("#52525B"))
-            }
-            layoutParams = LinearLayout.LayoutParams(Ui.WRAP, dp(46)).apply { marginEnd = dp(8) }
-        }
-        for ((label, move) in listOf("Copiar a" to false, "Mover a" to true)) {
-            group.addView(Ui.text(this, label, 15f, if (s.move == move) Ui.BACKGROUND else Ui.DIM).apply {
-                gravity = Gravity.CENTER
-                setPadding(dp(12), 0, dp(12), 0)
-                background = Ui.ripple(if (s.move == move) Ui.TEXT else 0, dp(10).toFloat())
-                setOnClickListener { Browser.setMove(move) }
-            }, LinearLayout.LayoutParams(Ui.WRAP, Ui.MATCH))
-        }
-        if (!here) {
-            row.addView(Ui.chip(this, "Pegar ${s.items.size} aquí", 0, Ui.ACCENT) { Browser.paste(this, Browser.path) })
-            row.addView(group)
-            row.addView(Ui.chip(this, "Soltar", R.drawable.ic_close) { Browser.clearSelection() })
-        } else {
-            val one = s.items.values.singleOrNull()
-            if (one != null && !one.isDir && Archives.canExtract(one.name)) {
-                row.addView(Ui.chip(this, "Extraer aquí", 0, Ui.ACCENT) { Browser.extract(this, one) })
-            }
-            row.addView(group)
-            for ((kind, path) in targets) {
-                val icon = when (kind) {
-                    "tab" -> R.drawable.ic_tab
-                    "history" -> R.drawable.ic_history
-                    else -> R.drawable.ic_star
-                }
-                row.addView(Ui.chip(this, clearLabel(path, targets.map { it.second }), icon) { askDestination(path) })
-            }
-        }
-        strip.removeAllViews()
-        strip.addView(row)
-        strip.scrollTo(0, 0)
-    }
-
     /** Si dos carpetas se llaman igual, se añade la de arriba para distinguirlas. */
     private fun clearLabel(path: String, others: List<String>): String {
         val name = Disks.label(path)
         val repeated = others.any { it != path && Disks.label(it).equals(name, true) }
         return if (repeated) "$name (${Disks.label(Paths.parent(path))})" else name
-    }
-
-    private fun askDestination(path: String) {
-        val s = Browser.selection ?: return
-        AlertDialog.Builder(this)
-            .setTitle(Disks.label(path))
-            .setMessage("${Disks.show(path)}\n\n${Browser.count(s.items.size)}")
-            .setPositiveButton(if (s.move) "Mover" else "Copiar") { _, _ -> Browser.paste(this, path) }
-            .setNeutralButton("Buscar") { _, _ ->
-                // Si ya es una pestaña, se va a ella; si no, se abre en esta y Atrás devuelve aquí.
-                val index = Browser.tabs.indexOfFirst { it.path == path }
-                if (index >= 0) Browser.show(index) else Browser.go(path)
-                Browser.openFilter()
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
     }
 
     private fun renderBar(connected: Boolean, s: Browser.Selection?) {
@@ -525,15 +688,15 @@ class MainActivity : Activity() {
             add(R.drawable.ic_all, "Seleccionar todo") { Browser.select(Browser.visible()) }
             add(R.drawable.ic_more, "Más opciones") { folderMenu(it) }
         } else {
+            for (move in listOf(false, true)) {
+                add(if (move) R.drawable.ic_cut else R.drawable.ic_copy, if (move) "Cortar" else "Copiar") { clipSelection(move, false) }
+                bar.getChildAt(bar.childCount - 1).setOnLongClickListener { clipSelection(move, true); true }
+            }
             add(R.drawable.ic_rename, "Cambiar el nombre") {
                 val items = selected()
                 if (items.size == 1) askRename(items[0]) else renameMany(items)
             }
             add(R.drawable.ic_share, "Compartir", !anyFolder) { share() }
-            add(R.drawable.ic_pin, if (allPinned) "Dejar de fijar" else "Fijar arriba", Browser.found == null) {
-                Prefs.setPinned(Browser.path, selected().map { it.name }, !selected().all(Browser::isPinned))
-                Browser.clearSelection()
-            }
             add(R.drawable.ic_more, "Más opciones") { itemMenu(it) }
             add(R.drawable.ic_delete, "Borrar") { askDelete() }
         }
@@ -790,6 +953,11 @@ class MainActivity : Activity() {
         menu(
             anchor,
             if (one == null || one.isDir) null else "Abrir con…" to { openFile(one.path, choose = true) },
+            if (one == null || one.isDir || !Archives.canExtract(one.name)) null else "Extraer aquí" to { Browser.extract(this, one) },
+            if (Browser.found != null) null else (if (items.all(Browser::isPinned)) "Dejar de fijar" else "Fijar arriba") to {
+                Prefs.setPinned(Browser.path, items.map { it.name }, !items.all(Browser::isPinned))
+                Browser.clearSelection()
+            },
             if (Browser.found != null) null else "Comprimir…" to { askCompress(items) },
             if (one == null || !one.isDir) null else "Abrir en otra pestaña" to {
                 Browser.clearSelection()
@@ -800,12 +968,7 @@ class MainActivity : Activity() {
                 Browser.clearSelection()
             },
             if (one == null) null else "Añadir a la pantalla de inicio" to { addShortcut(one) },
-            "Copiar ruta" to {
-                getSystemService(ClipboardManager::class.java)
-                    .setPrimaryClip(ClipData.newPlainText("Ruta", items.joinToString("\n") { Disks.find(it.path)?.file(Paths.raw(it.path))?.path ?: Disks.show(it.path) }))
-                Browser.snack = Browser.Snack("Ruta copiada", null)
-                render()
-            },
+            "Copiar ruta" to { copyPath(items.map { it.path }) },
             "Propiedades" to { properties(items) },
         )
     }
@@ -996,7 +1159,8 @@ class MainActivity : Activity() {
             .setTitle("Ya hay algo con ese nombre")
             .setMessage(names + more)
             .setPositiveButton("Conservar los dos") { _, _ -> clash.keepBoth() }
-            .setNegativeButton("Cancelar", null)
+            .setNegativeButton("Cancelar") { _, _ -> clash.cancel() }
+            .setOnCancelListener { clash.cancel() }
             .apply { if (clash.names.size < clash.total) setNeutralButton("Omitir esos") { _, _ -> clash.skip() } }
             .show()
     }
@@ -1074,6 +1238,70 @@ class MainActivity : Activity() {
         panel.animate().translationX(0f).setDuration(160).start()
     }
 
+    /**
+     * Mantener pulsada la fila la levanta, y el asa de la derecha lo hace al momento. Las demás se
+     * apartan mientras se mueve. Si se suelta sin haberla movido, [still].
+     */
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private fun makeDraggable(row: View, all: List<View>, scroll: ScrollView, still: () -> Unit, drop: (Int) -> Unit) {
+        var startY = 0f
+        var target = 0
+        var lifted = false
+        fun lift() {
+            lifted = true
+            dragging = true
+            target = all.indexOf(row)
+            scroll.requestDisallowInterceptTouchEvent(true)
+            row.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            row.elevation = dp(8).toFloat()
+            row.setBackgroundColor(Ui.CHIP)
+        }
+        row.setOnLongClickListener { if (!lifted) lift(); true }
+        row.setOnTouchListener { view, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    startY = e.rawY
+                    if (e.x > view.width - dp(50)) lift()
+                    lifted
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    if (lifted) {
+                        val dy = e.rawY - startY
+                        val mine = all.indexOf(row)
+                        row.translationY = dy
+                        val center = row.top + row.height / 2f + dy
+                        target = all.indices.minByOrNull { kotlin.math.abs(all[it].top + all[it].height / 2f - center) } ?: mine
+                        all.forEachIndexed { i, other ->
+                            if (i != mine) {
+                                val shift = if (i in (mine + 1)..target) -row.height else if (i in target until mine) row.height else 0
+                                if (other.translationY != shift.toFloat() ) other.animate().translationY(shift.toFloat()).setDuration(90).start()
+                            }
+                        }
+                    }
+                    lifted
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    val was = lifted
+                    if (was) {
+                        val moved = kotlin.math.abs(e.rawY - startY) > dp(8)
+                        lifted = false
+                        dragging = false
+                        view.isPressed = false
+                        drawn.remove(sidebar)
+                        val mine = all.indexOf(row)
+                        if (e.actionMasked == android.view.MotionEvent.ACTION_UP && target != mine) drop(target)
+                        else {
+                            fillSidebar()
+                            if (!moved && e.actionMasked == android.view.MotionEvent.ACTION_UP) still()
+                        }
+                    }
+                    was
+                }
+                else -> lifted
+            }
+        }
+    }
+
     private fun closeSidebar() {
         sidebar?.let(root::removeView)
         sidebar?.let(drawn::remove)
@@ -1106,6 +1334,7 @@ class MainActivity : Activity() {
 
     private fun fillSidebar() {
         val panel = sidebar?.tag as? ScrollView ?: return
+        if (dragging) return
         val waiting = unsent.size
         val key = listOf(Prefs.version, Browser.tabs.map { it.path }, Browser.current, sidebarHistory, waiting, unsent.values.toList(), Session.connected, Browser.path, Disks.local.map { it.id }, Disks.hasAccess(this), Servers.list)
         if (!redraw(sidebar!!, key)) return
@@ -1148,6 +1377,7 @@ class MainActivity : Activity() {
         }
         column.addView(switch, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { setMargins(dp(12), dp(2), dp(12), dp(6)) })
         val places = if (sidebarHistory) Prefs.history else Prefs.favorites
+        val stars = ArrayList<View>()
         for (path in places) {
             val row = Ui.row(
                 this, if (sidebarHistory) R.drawable.ic_history else R.drawable.ic_star,
@@ -1157,11 +1387,17 @@ class MainActivity : Activity() {
                 if (sidebarHistory) {
                     menu(it, "Añadir a favoritos" to { if (path !in Prefs.favorites) Prefs.toggleFavorite(path); render() },
                         "Borrar el historial" to { Prefs.clearHistory(); render() })
-                } else {
-                    menu(it, "Subir" to { Prefs.moveFavorite(path, -1); render() }, "Bajar" to { Prefs.moveFavorite(path, 1); render() },
-                        "Quitar de favoritos" to { Prefs.toggleFavorite(path); render() })
                 }
                 true
+            }
+            if (!sidebarHistory) {
+                row.addView(android.widget.ImageView(this).apply { setImageResource(R.drawable.ic_drag); imageTintList = ColorStateList.valueOf(Ui.DIM) },
+                    LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginStart = dp(8) })
+                stars += row
+                makeDraggable(row, stars, panel, { menu(row, "Quitar de favoritos" to { Prefs.toggleFavorite(path); render() }) }) { to ->
+                    Prefs.moveFavorite(path, to)
+                    render()
+                }
             }
             column.addView(row)
         }
@@ -1258,6 +1494,7 @@ class MainActivity : Activity() {
     @Deprecated("Se cambiará cuando la app deje de admitir Android 12")
     override fun onBackPressed() {
         when {
+            panel != null -> closePanel()
             sidebar != null -> closeSidebar()
             Browser.back() -> Unit
             else -> @Suppress("DEPRECATION") super.onBackPressed()
@@ -1268,5 +1505,14 @@ class MainActivity : Activity() {
         const val EXTRA_PATH = "path"
         const val EXTRA_FOLDER = "folder"
         private const val BIG_FILE = 50_000_000L
+        private const val MAX_ROWS = 60
+    }
+
+    /** Panel sobre la lista: lo copiado y su avance, o las carpetas donde pegar. */
+    private class Panel(val kind: Kind, val shade: View, val body: LinearLayout, val added: List<Browser.Clip>) {
+        enum class Kind { CLIPS, PLACES }
+
+        var total: TextView? = null
+        val live = LinkedHashMap<Browser.Moving, Pair<TextView, ProgressBar>>()
     }
 }

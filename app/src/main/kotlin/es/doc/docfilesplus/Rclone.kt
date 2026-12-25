@@ -81,21 +81,27 @@ abstract class Rclone {
         Engine.call(
             "operations/copyfile",
             JSONObject().put("srcFs", srcFs).put("srcRemote", src).put("dstFs", dstFs).put("dstRemote", dst)
-                .put("_config", config).put("_group", GROUP),
+                .put("_config", config).put("_group", group),
         )
     }
 
     companion object {
         const val GROUP = "traspaso"
 
-        /** Bytes recibidos o enviados por la transferencia en curso. */
-        fun transferred(): Long =
-            Engine.call("core/stats", JSONObject().put("group", GROUP)).optJSONArray("transferring")?.optJSONObject(0)?.optLong("bytes") ?: 0
+        /** Las copias van en un grupo aparte, para medirlas y cortarlas sin tocar lo que se esté abriendo. */
+        const val COPIES = "copias"
+        private val groups = ThreadLocal<String>()
+        fun useGroup(name: String) = groups.set(name)
+        val group: String get() = groups.get() ?: GROUP
+
+        /** Bytes recibidos y enviados por un grupo desde que arrancó la app. */
+        fun transferred(group: String): Long = Engine.call("core/stats", JSONObject().put("group", group)).optLong("bytes")
 
         /** Ejecuta una descarga o una subida que [watch] puede cortar. */
         fun cancellable(watch: Watch, block: () -> Unit) {
             watch.check()
-            watch.onCancel = { runCatching { Engine.call("job/stopgroup", JSONObject().put("group", GROUP)) } }
+            val mine = group
+            watch.onCancel = { runCatching { Engine.call("job/stopgroup", JSONObject().put("group", mine)) } }
             try {
                 block()
             } catch (e: IOException) {
@@ -123,7 +129,7 @@ abstract class HashedDrive : Rclone(), Remote {
 
     private fun read(path: String): String = Engine.call(
         "operations/hashsumfile",
-        JSONObject().put("fs", fs).put("remote", path).put("hashType", hashName).put("download", true).put("_group", GROUP),
+        JSONObject().put("fs", fs).put("remote", path).put("hashType", hashName).put("download", true).put("_group", group),
     ).getString("hash")
 
     /** Un documento de Google no tiene tamaño. */

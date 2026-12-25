@@ -2,6 +2,9 @@ package es.doc.docfilesplus
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
@@ -151,8 +154,16 @@ class ServerActivity : Activity() {
                     return
                 })
             }
-            Session.connect(this, server(), options)
-            finish()
+            fun go() {
+                Session.connect(this, server(), options)
+                finish()
+            }
+            if (!google || value.isNotEmpty()) return go()
+            AlertDialog.Builder(this).setTitle("Sin identificador propio")
+                .setMessage("Google está rechazando a los usuarios nuevos que entran con el identificador compartido de Rclone. Es probable que veas «Acceso bloqueado».")
+                .setPositiveButton("Probar igualmente") { _, _ -> go() }
+                .setNegativeButton("Volver", null)
+                .show()
         }
         val pad = dp(18)
         fun note(text: String) = Ui.text(this, text, 14f, Ui.DIM).apply { setPadding(0, dp(10), 0, dp(6)) }
@@ -173,14 +184,69 @@ class ServerActivity : Activity() {
                     .apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(Ui.MATCH, dp(50)).apply { topMargin = dp(10) })
                 addView(note("Se abrirá el navegador. Al terminar, vuelve a DOCFiles+."))
                 addView(Ui.line(context))
+                if (google) {
+                    addView(note("Google pide que uses tu propio identificador. Es gratis y se hace una sola vez, con cualquier cuenta de Google. Sigue los pasos en orden:"))
+                    for ((text, link) in listOf(
+                        "1. Crear un proyecto (el nombre da igual)" to "projectcreate",
+                        "2. Activar la API de Google Drive: pulsa «Habilitar»" to "apis/library/drive.googleapis.com",
+                        "3. Pantalla de consentimiento: «Comenzar», público «Externo»" to "auth/overview",
+                        "4. Público: pulsa «Publicar aplicación»" to "auth/audience",
+                        "5. Crear el cliente: tipo «Aplicación de escritorio». Descarga el JSON" to "auth/clients/create",
+                    )) {
+                        addView(Ui.row(context, R.drawable.ic_enter, text) {
+                            try {
+                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://console.cloud.google.com/$link")))
+                            } catch (e: ActivityNotFoundException) {
+                                AlertDialog.Builder(context).setMessage("Hace falta un navegador.").setPositiveButton("Aceptar", null).show()
+                            }
+                        })
+                    }
+                    addView(Ui.chip(context, "6. Cargar el JSON descargado", R.drawable.ic_upload) {
+                        jsonFields = first to second
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 1)
+                    })
+                }
                 addView(note(
-                    if (google) "Tu propio identificador (opcional). Sin él se usa el que Rclone comparte entre todos sus usuarios, que Google limitará mucho desde el 1 de abril de 2027. Se crea gratis en la consola de Google, como «aplicación de escritorio», y hay que dejarlo publicado «en producción» o la sesión caduca cada semana."
+                    if (google) "O pega aquí los dos datos. Al entrar, Google avisará de que no ha verificado la aplicación: es la tuya. Toca «Configuración avanzada» y continúa."
                     else "Solo si no se encuentra tu kDrive o tienes varios: abre la web de kDrive y copia aquí su dirección.",
                 ))
                 addView(first)
                 if (google) addView(second)
             })
         })
+    }
+
+    private var jsonFields: Pair<EditText, EditText>? = null
+
+    @Deprecated("Sustituir junto con el resto de la navegación")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        val (id, secret) = jsonFields ?: return
+        val uri = data?.data ?: return
+        val client = runCatching {
+            val text = contentResolver.openInputStream(uri)!!.use { it.readNBytesCompat(100_000) }
+            JSONObject(text).let { it.optJSONObject("installed") ?: it.getJSONObject("web") }
+        }.getOrNull()
+        if (client == null || client.optString("client_secret").isEmpty()) {
+            AlertDialog.Builder(this).setTitle("Ese archivo no vale")
+                .setMessage("Tiene que ser el JSON que se descarga al crear el cliente. Se llama «client_secret_….json».")
+                .setPositiveButton("Aceptar", null).show()
+            return
+        }
+        id.setText(client.getString("client_id"))
+        secret.setText(client.getString("client_secret"))
+        android.widget.Toast.makeText(this, "Cargado. Ya puedes iniciar sesión", android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    private fun java.io.InputStream.readNBytesCompat(limit: Int): String {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (out.size() < limit) {
+            val read = read(buffer)
+            if (read < 0) break
+            out.write(buffer, 0, read)
+        }
+        return out.toString("UTF-8")
     }
 
     /** «Google Drive» o, si ya hay una, «Google Drive 2». */
