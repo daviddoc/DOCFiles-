@@ -1,6 +1,8 @@
 """Recorre la app en un emulador, comprueba los archivos por fuera y guarda capturas."""
-import os, re, subprocess, sys, time
+import base64, io, os, re, subprocess, sys, time
 import xml.etree.ElementTree as ET
+
+from PIL import Image
 
 APP = "es.doc.docfilesplus"
 BASE = "/sdcard/Download/DOCFiles-pruebas"
@@ -23,6 +25,14 @@ def shot(name):
     n += 1
     png = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True).stdout
     open(f"{OUT}/{n:02}-{name}.png", "wb").write(png)
+    # En pequeño también en el registro, para verlas sin descargar nada.
+    image = Image.open(io.BytesIO(png)).convert("RGB")
+    image.thumbnail((900, 900))
+    data = io.BytesIO()
+    image.save(data, "JPEG", quality=55)
+    text = base64.b64encode(data.getvalue()).decode()
+    for i in range(0, len(text), 4000):
+        print(f"@@{n:02}-{name}@{text[i:i + 4000]}", flush=True)
 
 
 def nodes():

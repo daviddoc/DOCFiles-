@@ -80,17 +80,18 @@ object Browser {
     var onChange: (() -> Unit)? = null
     private fun changed() { onChange?.invoke() }
 
-    /** Al arrancar se va siempre a la carpeta de inicio; las demás pestañas se conservan. */
+    /** Al arrancar se va siempre a la carpeta de inicio: si no está abierta, vuelve a ella la primera pestaña. */
     fun start(again: Boolean = false) {
         if (started && !again) return
         started = true
         tabs.clear()
-        Prefs.tabs.forEach { tabs += Tab(it) }
+        Prefs.tabs.distinct().forEach { tabs += Tab(it) }
         current = tabs.indexOfFirst { it.path == Prefs.startFolder }
         if (current < 0) {
-            tabs.add(0, Tab(Prefs.startFolder))
+            tabs[0] = Tab(Prefs.startFolder)
             current = 0
         }
+        keepTabs()
         reload()
     }
 

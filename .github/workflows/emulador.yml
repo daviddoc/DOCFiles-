@@ -48,6 +48,8 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      - run: python3 -m pip install --break-system-packages pillow
+
       - name: Recorrer la app
         uses: reactivecircus/android-emulator-runner@v2
         with:
