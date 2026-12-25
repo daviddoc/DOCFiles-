@@ -147,9 +147,13 @@ private object Blank {
     fun docx(): ByteArray {
         val w = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\""
         return zip(
-            types("word/document.xml" to "wordprocessingml.document.main", "word/styles.xml" to "wordprocessingml.styles"),
+            types("word/document.xml" to "wordprocessingml.document.main", "word/styles.xml" to "wordprocessingml.styles",
+                "word/settings.xml" to "wordprocessingml.settings"),
             rels("_rels/.rels", "officeDocument" to "word/document.xml"),
-            rels("word/_rels/document.xml.rels", "styles" to "styles.xml"),
+            rels("word/_rels/document.xml.rels", "styles" to "styles.xml", "settings" to "settings.xml"),
+            // Sin la versión 15, Word lo toma por un documento de 2007 y avisa de que el formato es antiguo.
+            "word/settings.xml" to "<w:settings $w><w:defaultTabStop w:val=\"708\"/><w:compat><w:compatSetting w:name=\"compatibilityMode\" " +
+                "w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:settings>",
             "word/document.xml" to "<w:document $w><w:body><w:p/><w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>" +
                 "<w:pgMar w:top=\"1417\" w:right=\"1701\" w:bottom=\"1417\" w:left=\"1701\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
             "word/styles.xml" to "<w:styles $w><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\" w:eastAsia=\"Calibri\" w:cs=\"Calibri\"/>" +
@@ -173,7 +177,7 @@ private object Blank {
             ),
             rels("_rels/.rels", "officeDocument" to "xl/workbook.xml"),
             rels("xl/_rels/workbook.xml.rels", "worksheet" to "worksheets/sheet1.xml", "styles" to "styles.xml"),
-            "xl/workbook.xml" to "<workbook $x xmlns:r=\"$OFFICE/relationships\"><sheets><sheet name=\"Hoja1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>",
+            "xl/workbook.xml" to "<workbook $x xmlns:r=\"$OFFICE/relationships\"><fileVersion appName=\"xl\" lastEdited=\"7\" lowestEdited=\"7\" rupBuild=\"22228\"/><sheets><sheet name=\"Hoja1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>",
             "xl/worksheets/sheet1.xml" to "<worksheet $x><sheetData/></worksheet>",
             "xl/styles.xml" to "<styleSheet $x><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/><family val=\"2\"/></font></fonts>" +
                 "<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>" +
