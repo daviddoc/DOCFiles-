@@ -221,6 +221,12 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(dp(28), dp(28), dp(28), dp(28))
         }
+        snackBar = row(52).apply {
+            setBackgroundColor(Color.parseColor("#3F3F46"))
+            setPadding(dp(16), 0, dp(6), 0)
+            visibility = View.GONE
+            setOnClickListener { visibility = View.GONE }
+        }
         val pages = SwipeLayout(this) { right ->
             when {
                 !right -> Browser.show(Browser.current + 1)
@@ -230,11 +236,8 @@ class MainActivity : Activity() {
         }.apply {
             addView(list)
             addView(notice)
-        }
-        snackBar = row(52).apply {
-            setBackgroundColor(Color.parseColor("#3F3F46"))
-            setPadding(dp(16), 0, dp(6), 0)
-            visibility = View.GONE
+            // Flota sobre la lista: si ocupara sitio, al irse la recolocaría y cortaría una pulsación larga.
+            addView(snackBar, FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.BOTTOM))
         }
         bar = row(56)
         filterText = EditText(this).apply {
@@ -268,7 +271,7 @@ class MainActivity : Activity() {
             for (v in listOf(top, topTabs)) addView(v, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
             addView(progress, LinearLayout.LayoutParams(Ui.MATCH, dp(3)))
             addView(pages, LinearLayout.LayoutParams(Ui.MATCH, 0, 1f))
-            for (v in listOf(snackBar, bottomTabs, bar, filterBar)) addView(v, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+            for (v in listOf(bottomTabs, bar, filterBar)) addView(v, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
         }
         root = FrameLayout(this).apply { addView(column) }
         setContentView(root)
