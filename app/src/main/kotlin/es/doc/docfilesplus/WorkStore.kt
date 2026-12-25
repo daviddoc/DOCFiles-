@@ -34,6 +34,8 @@ data class WorkItem(
      * tiene abierta: si guarda, se detectará como conflicto y no pisará la versión nueva.
      */
     val retired: Boolean = false,
+    /** Alguna vez se ha modificado aquí. Lo que solo se ha leído no se enseña en Cambios. */
+    val edited: Boolean = false,
     val updated: Long = 0,
 ) {
     val name: String get() = remotePath.substringAfterLast('/')
@@ -56,6 +58,8 @@ class WorkStore(private val root: File) {
     /** El nombre interno es fijo; el editor recibe el nombre real aparte. */
     fun content(id: String) = File(folder(id), "contenido")
     fun snapshot(id: String) = File(folder(id), "envio")
+    /** Documentos de Office: contenido que había en OneDrive la última vez que coincidieron. */
+    fun base(id: String) = File(folder(id), "original")
     fun incoming(id: String) = File(folder(id), "recibido")
 
     fun newId(): String = UUID.randomUUID().toString().also { folder(it).mkdirs() }
@@ -65,8 +69,8 @@ class WorkStore(private val root: File) {
         root.listFiles().orEmpty().filter { it.isDirectory }.mapNotNull { runCatching { get(it.name) }.getOrNull() }
             .sortedByDescending { it.updated }
 
-    /** Lo que interesa a la persona: sin las copias antiguas que no tienen cambios. */
-    fun visible(): List<WorkItem> = list().filter { !it.retired || it.state != SyncState.SYNCED }
+    /** Lo que interesa a la persona: lo editado, sin las copias antiguas que no tienen cambios. */
+    fun visible(): List<WorkItem> = list().filter { it.state != SyncState.SYNCED || it.edited && !it.retired }
 
     @Synchronized
     fun get(id: String): WorkItem? {
@@ -87,6 +91,7 @@ class WorkStore(private val root: File) {
             conflictOf = text("conflictOf"),
             allowEmpty = text("allowEmpty") == "true",
             retired = text("retired") == "true",
+            edited = text("edited") == "true",
             updated = text("updated").toLong(),
         )
     }
@@ -106,6 +111,7 @@ class WorkStore(private val root: File) {
         p["conflictOf"] = stamped.conflictOf
         p["allowEmpty"] = stamped.allowEmpty.toString()
         p["retired"] = stamped.retired.toString()
+        p["edited"] = stamped.edited.toString()
         p["updated"] = stamped.updated.toString()
         val target = File(folder(item.id).apply { mkdirs() }, META)
         val temp = File(target.path + ".tmp")

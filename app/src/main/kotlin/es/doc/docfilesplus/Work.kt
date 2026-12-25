@@ -1,7 +1,11 @@
 package es.doc.docfilesplus
 
+import android.app.Activity
+import android.app.PendingIntent
 import android.app.job.JobInfo
 import android.app.job.JobScheduler
+import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ComponentName
 import android.content.Context
@@ -20,11 +24,6 @@ object Work {
     private const val JOB_REVIEW = 2
     private const val REVIEW_MS = 15 * 60 * 1000L
     private const val KEEP_MS = 7 * 24 * 60 * 60 * 1000L
-
-    /** Extensiones que OneDrive de empresa puede modificar al recibirlas: la comprobación fallaría. */
-    private val rewritten = setOf(
-        "doc", "docx", "dot", "dotx", "docm", "xls", "xlsx", "xlsm", "xlsb", "ppt", "pptx", "pptm", "html", "htm", "aspx",
-    )
 
     private val main = Handler(Looper.getMainLooper())
     private var instance: Pair<WorkStore, Syncer>? = null
@@ -97,28 +96,75 @@ object Work {
         }
     }
 
-    fun canEdit(path: String): Boolean =
-        path.startsWith("${OneDrive.TEST_FOLDER}/") && extension(path) !in rewritten
+    /** Lo demás se abre solo para leer: así ver una foto no deja la app pendiente de cambios. */
+    fun canEdit(path: String): Boolean {
+        if (Office.isReadOnly(path)) return false
+        val type = mimeType(Paths.name(path))
+        return listOf("image/", "audio/", "video/").none(type::startsWith) &&
+            Paths.extension(path) !in setOf("apk", "zip", "7z", "rar", "gz", "tar")
+    }
 
-    private fun extension(path: String) = path.substringAfterLast('/').substringAfterLast('.', "").lowercase()
-
-    fun mimeType(name: String): String = when (val ext = extension(name)) {
+    fun mimeType(name: String): String = when (val ext = Paths.extension(name)) {
         "md", "markdown" -> "text/markdown"
-        "txt", "log", "csv", "json", "yaml", "yml", "ini", "conf" -> "text/plain"
+        "txt", "log", "csv", "json", "yaml", "yml", "ini", "conf", "ics", "css", "js", "py", "sh" -> "text/plain"
         else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
     }
 
-    /** Intención para abrir la copia de trabajo con el editor que elija la persona. */
-    fun editIntent(item: WorkItem): Intent {
+    /**
+     * Abre la copia de trabajo con la app elegida la última vez para ese tipo de archivo.
+     * Si no hay ninguna, o con [choose], Android pregunta y se recuerda la respuesta.
+     */
+    fun openEditor(activity: Activity, item: WorkItem, choose: Boolean) {
+        val editable = canEdit(item.remotePath)
         val uri = Uri.Builder().scheme("content").authority(WorkProvider.AUTHORITY)
             .appendPath(item.id).appendPath(item.name).build()
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        var flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        if (editable) {
+            flags = flags or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        }
         val view = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mimeType(item.name))
             clipData = ClipData.newRawUri(item.name, uri)
             addFlags(flags)
         }
-        return Intent.createChooser(view, "Abrir ${item.name} con").addFlags(flags)
+        if (editable) WatchService.start(activity)
+
+        val ext = Paths.extension(item.name)
+        val known = Prefs.editors[ext]?.let(ComponentName::unflattenFromString)
+        if (known != null && !choose) {
+            try {
+                activity.startActivity(Intent(view).setComponent(known))
+                return
+            } catch (e: ActivityNotFoundException) {
+                Prefs.setEditor(ext, null)
+            } catch (e: SecurityException) {
+                Prefs.setEditor(ext, null)
+            }
+        }
+        // Android escribe en este aviso la app elegida; por eso debe ser modificable.
+        val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+        val chosen = PendingIntent.getBroadcast(
+            activity, ext.hashCode(),
+            Intent(activity, EditorChosen::class.java).putExtra(EditorChosen.EXTENSION, ext),
+            PendingIntent.FLAG_UPDATE_CURRENT or mutable,
+        )
+        activity.startActivity(
+            Intent.createChooser(view, "Abrir ${item.name} con", chosen.intentSender).addFlags(flags),
+        )
+    }
+}
+
+/** Recuerda la app elegida para cada tipo de archivo. */
+class EditorChosen : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val ext = intent.getStringExtra(EXTENSION) ?: return
+        @Suppress("DEPRECATION")
+        val app = intent.getParcelableExtra<ComponentName>(Intent.EXTRA_CHOSEN_COMPONENT) ?: return
+        Prefs.load(context)
+        Prefs.setEditor(ext, app.flattenToString())
+    }
+
+    companion object {
+        const val EXTENSION = "extension"
     }
 }

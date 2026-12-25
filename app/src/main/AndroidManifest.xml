@@ -19,8 +19,10 @@
 
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode"
             android:exported="true"
+            android:theme="@style/BrowserTheme"
+            android:windowSoftInputMode="adjustResize"
             android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -32,6 +34,15 @@
             android:name=".ChangesActivity"
             android:exported="false"
             android:label="Cambios" />
+
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:label="Ajustes" />
+
+        <receiver
+            android:name=".EditorChosen"
+            android:exported="false" />
 
         <!-- Da al editor elegido acceso solo al archivo que se abre. -->
         <provider

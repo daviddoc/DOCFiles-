@@ -119,8 +119,7 @@ class ChangesActivity : Activity() {
     }
 
     private fun startEditor(item: WorkItem) {
-        WatchService.start(this)
-        startActivity(Work.editIntent(item))
+        Work.openEditor(this, item, choose = true)
     }
 
     private fun retry(item: WorkItem) {

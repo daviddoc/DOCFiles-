@@ -94,6 +94,30 @@ func TestEngine(t *testing.T) {
 		t.Fatal("la huella no ha cambiado")
 	}
 
+	// Copiar y mover carpetas enteras, con las vacías incluidas.
+	if err := os.MkdirAll(filepath.Join(dir, "c", "vacía"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "c", "x.txt"), want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	folders := func(from, to string) map[string]any {
+		return map[string]any{
+			"srcFs": filepath.Join(dir, from), "dstFs": filepath.Join(dir, to),
+			"createEmptySrcDirs": true, "deleteEmptySrcDirs": true,
+		}
+	}
+	call(t, "sync/copy", folders("c", "d"))
+	call(t, "sync/move", folders("c", "e"))
+	for _, p := range []string{"d/vacía", "d/x.txt", "e/vacía", "e/x.txt"} {
+		if _, err := os.Stat(filepath.Join(dir, p)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "c")); !os.IsNotExist(err) {
+		t.Fatal("la carpeta movida sigue en su sitio")
+	}
+
 	// La configuración debe quedar cifrada.
 	call(t, "config/create", map[string]any{
 		"name": "secreto", "type": "ftp",
@@ -107,7 +131,8 @@ func TestEngine(t *testing.T) {
 	if bytes.Contains(raw, []byte("servidor.example")) || !bytes.Contains(raw, []byte("RCLONE_ENCRYPT_V0:")) {
 		t.Fatal("la configuración no está cifrada")
 	}
-	for _, m := range []string{"config/oauthstatus", "config/oauthstop", "operations/mkdir", "operations/stat", "core/version"} {
+	for _, m := range []string{"config/oauthstatus", "config/oauthstop", "operations/mkdir", "operations/stat", "operations/purge",
+		"operations/movefile", "operations/deletefile", "sync/copy", "sync/move", "core/stats", "core/version"} {
 		if r := Call(m, "{}"); r.Status == 404 {
 			t.Fatalf("falta la orden %s", m)
 		}

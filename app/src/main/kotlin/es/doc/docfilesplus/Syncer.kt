@@ -54,7 +54,7 @@ class Syncer(
 
         val state = remote.stat(path) ?: throw IOException("El archivo ya no está en OneDrive")
         if (state.hash.isEmpty()) throw IOException("OneDrive no da la huella de este archivo")
-        if (known != null && matches(known, state) && store.content(known.id).isFile) return known
+        if (known != null && store.content(known.id).isFile && unchanged(known, state)) return known
 
         // Cada versión descargada tiene su propia copia. Nunca se cambia el contenido de una
         // que un editor pueda tener abierta.
@@ -66,6 +66,7 @@ class Syncer(
             throw IOException("El archivo ha cambiado durante la descarga. Vuelve a abrirlo.")
         }
         val sha = sha256(incoming)
+        if (Office.isModern(path)) incoming.copyTo(store.base(id), overwrite = true)
         WorkStore.replace(incoming, store.content(id))
         if (known != null) store.get(known.id)?.let { store.save(it.copy(retired = true)) }
         save(WorkItem(id, account, path, state.hash, state.size, sha))
@@ -104,7 +105,7 @@ class Syncer(
             }
             pending++
             if (item.state == SyncState.SYNCED || item.state == SyncState.CONFLICT) {
-                save(item.copy(state = SyncState.PENDING, error = ""))
+                save(item.copy(state = SyncState.PENDING, error = "", edited = true))
             }
         }
         pending
@@ -140,11 +141,10 @@ class Syncer(
             val current = remote.stat(item.remotePath)
             when {
                 // Subida anterior que terminó, pero no llegó a anotarse.
-                current == sent -> finish(item, sent, sha)
-                current != null && matches(item, current) -> {
+                current != null && arrived(item, current, sent, snapshot) -> finish(item, current, sha, snapshot)
+                current != null && unchanged(item, current) -> {
                     remote.upload(snapshot, item.remotePath)
-                    verify(item.remotePath, sent)
-                    finish(item, sent, sha)
+                    finish(item, verify(item, item.remotePath, sent, snapshot), sha, snapshot)
                 }
                 else -> uploadConflict(item, snapshot, sent, sha)
             }
@@ -191,13 +191,16 @@ class Syncer(
         var item = start
         // Un intento anterior pudo subir la versión de conflicto y cortarse después.
         val previous = item.conflictPath.takeIf { it.isNotEmpty() }?.let(remote::stat)
-        if (previous != sent) {
+        var result = previous
+        if (previous == null || !arrived(item, previous, sent, snapshot, item.conflictPath)) {
             if (item.conflictPath.isEmpty() || previous != null) {
                 item = save(item.copy(conflictPath = freeConflictPath(item.remotePath)))
             }
             remote.upload(snapshot, item.conflictPath)
-            verify(item.conflictPath, sent)
+            result = verify(item, item.conflictPath, sent, snapshot)
         }
+        val there = result!!
+        keepBase(item, snapshot)
         // A partir de aquí la copia de trabajo pertenece al archivo nuevo.
         save(
             item.copy(
@@ -205,8 +208,8 @@ class Syncer(
                 conflictPath = "",
                 conflictOf = start.remotePath,
                 retired = false,
-                baseHash = sent.hash,
-                baseSize = sent.size,
+                baseHash = there.hash,
+                baseSize = there.size,
                 syncedSha = sha,
                 state = SyncState.CONFLICT,
                 error = "",
@@ -228,11 +231,13 @@ class Syncer(
         throw IOException("No se ha encontrado un nombre libre para la versión de conflicto")
     }
 
-    private fun finish(item: WorkItem, sent: RemoteState, sha: String) {
+    /** [there] es lo que ha quedado en OneDrive, que en Office puede no ser idéntico a lo enviado. */
+    private fun finish(item: WorkItem, there: RemoteState, sha: String, snapshot: File) {
+        keepBase(item, snapshot)
         save(
             item.copy(
-                baseHash = sent.hash,
-                baseSize = sent.size,
+                baseHash = there.hash,
+                baseSize = there.size,
                 syncedSha = sha,
                 state = SyncState.SYNCED,
                 error = "",
@@ -242,12 +247,64 @@ class Syncer(
         )
     }
 
-    private fun verify(path: String, sent: RemoteState) {
-        if (remote.stat(path) != sent) throw IOException("Lo que hay en OneDrive no coincide con lo enviado")
+    private fun verify(item: WorkItem, path: String, sent: RemoteState, snapshot: File): RemoteState {
+        val there = remote.stat(path)
+        if (there == null || !arrived(item, there, sent, snapshot, path)) {
+            throw IOException("Lo que hay en OneDrive no coincide con lo enviado")
+        }
+        return there
     }
 
-    private fun matches(item: WorkItem, state: RemoteState) =
-        item.baseHash == state.hash && item.baseSize == state.size
+    /** ¿Lo que hay en OneDrive es lo que se envió? */
+    private fun arrived(
+        item: WorkItem, there: RemoteState, sent: RemoteState, snapshot: File, path: String = item.remotePath,
+    ) = there == sent || Office.isModern(path) && sameDocument(item, path, there, snapshot)
+
+    /** ¿Sigue el original como estaba la última vez? */
+    private fun unchanged(item: WorkItem, state: RemoteState): Boolean =
+        item.baseHash == state.hash && item.baseSize == state.size ||
+            Office.isModern(item.remotePath) && sameDocument(item, item.remotePath, state, store.base(item.id))
+
+    /** Descarga el documento de OneDrive y compara lo que ha escrito la persona. */
+    private fun sameDocument(item: WorkItem, path: String, there: RemoteState, local: File): Boolean {
+        if (!local.isFile || there.size == 0L) return false
+        val copy = store.incoming(item.id)
+        copy.delete()
+        try {
+            remote.download(path, copy)
+            // Tiene que ser justo la versión consultada, no otra que haya llegado entre medias.
+            return remote.hash(copy) == there.hash && Office.sameContent(copy, local)
+        } finally {
+            copy.delete()
+        }
+    }
+
+    private fun keepBase(item: WorkItem, snapshot: File) {
+        if (!Office.isModern(item.remotePath)) return
+        val temp = store.incoming(item.id)
+        snapshot.copyTo(temp, overwrite = true)
+        WorkStore.replace(temp, store.base(item.id))
+    }
+
+    /**
+     * Ejecuta [change] sobre un archivo o carpeta remotos, sin que coincida con una subida.
+     * No deja hacerlo si dentro hay cambios sin subir. Si [to] no es null, las copias de
+     * trabajo siguen al archivo a su nuevo sitio.
+     */
+    fun <T> alter(path: String, to: String? = null, change: () -> T): T = synchronized(lock) {
+        val account = remote.account()
+        val affected = store.list().filter { it.account == account && Paths.inside(it.remotePath, path) }
+        affected.firstOrNull { isDirty(it) }?.let {
+            throw IOException("«${it.name}» tiene cambios sin subir. Espera a que se suba.")
+        }
+        val result = change()
+        if (to != null) {
+            for (item in affected) {
+                if (!item.retired) store.get(item.id)?.let { save(it.copy(remotePath = Paths.moved(it.remotePath, path, to))) }
+            }
+        }
+        result
+    }
 
     /** Copia estable del contenido, o null si el editor aún está escribiendo. */
     private fun takeSnapshot(item: WorkItem): String? {

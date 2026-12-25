@@ -20,7 +20,7 @@ object OneDrive : Remote {
     private const val REMOTE = "onedrive"
     private const val FS = "$REMOTE:"
     private const val HASH = "quickxor"
-    const val TEST_FOLDER = "DOCFiles-pruebas"
+    private const val EMPTY = "vacio"
 
     /** Biblioteca conectada; vacío si no hay sesión. */
     override fun account(): String {
@@ -47,7 +47,9 @@ object OneDrive : Remote {
         if (!out.has("item")) throw EngineException("Respuesta inesperada al consultar el archivo")
         if (out.isNull("item")) return null
         val item = out.getJSONObject("item")
-        return RemoteState(item.optJSONObject("Hashes")?.optString(HASH).orEmpty(), item.getLong("Size"))
+        val size = item.getLong("Size")
+        // OneDrive puede no dar la huella de un archivo vacío. Todos son iguales, así que no hace falta.
+        return RemoteState(if (size == 0L) EMPTY else item.optJSONObject("Hashes")?.optString(HASH).orEmpty(), size)
     }
 
     override fun download(path: String, target: File) = copy(FS, path, target.parent!!, target.name)
@@ -148,63 +150,65 @@ object OneDrive : Remote {
         }
     }
 
-    fun downloadInto(path: String, folder: File): File {
-        folder.mkdirs()
-        val target = File(folder, path.substringAfterLast('/'))
-        copy(FS, path, folder.path, target.name)
-        if (!target.isFile) throw EngineException("La descarga no ha creado el archivo")
-        return target
+    /** Nombres que ya hay en una carpeta. Falla si no se puede leer: nunca se supone que está vacía. */
+    fun names(folder: String): Set<String> = list(folder).map { it.name.lowercase() }.toSet()
+
+    fun makeFolder(path: String) {
+        Engine.call("operations/mkdir", JSONObject().put("fs", FS).put("remote", path))
     }
 
-    /**
-     * Sube un archivo generado, lo vuelve a descargar y compara las huellas.
-     * Solo escribe dentro de [TEST_FOLDER].
-     */
-    fun roundTrip(workDir: File, progress: (String) -> Unit): String {
-        val folder = File(workDir, "prueba-${UUID.randomUUID()}")
-        val sent = File(folder, "enviado").apply { mkdirs() }
-        val received = File(folder, "recibido")
-        try {
-            val name = "prueba-${UUID.randomUUID()}.txt"
-            val original = File(sent, name)
-            original.bufferedWriter().use { out ->
-                out.appendLine("Prueba de DOCFiles+: á é í ó ú ñ €")
-                repeat(3000) { out.appendLine(UUID.randomUUID().toString()) }
-            }
-            val remotePath = "$TEST_FOLDER/$name"
-
-            progress("Creando la carpeta $TEST_FOLDER…")
-            Engine.call("operations/mkdir", JSONObject().put("fs", FS).put("remote", TEST_FOLDER))
-            progress("Subiendo…")
-            val uploadMs = time { copy(sent.path, name, FS, remotePath) }
-            progress("Descargando…")
-            lateinit var copy: File
-            val downloadMs = time { copy = downloadInto(remotePath, received) }
-            progress("Comparando…")
-            if (Syncer.sha256(original) != Syncer.sha256(copy)) {
-                throw EngineException("El archivo recibido es distinto del enviado")
-            }
-            return "Correcto: el archivo descargado es idéntico al subido.\n\n" +
-                "Tamaño: ${original.length() / 1024} KB\n" +
-                "Subida: $uploadMs ms\nDescarga: $downloadMs ms\n\n" +
-                "Está en OneDrive: $remotePath"
-        } finally {
-            folder.deleteRecursively()
+    /** Copia dentro de OneDrive. El destino no debe existir. */
+    fun duplicate(item: RemoteItem, to: String) {
+        if (item.isDir) {
+            Engine.call("sync/copy", folders(item.path, to))
+        } else {
+            Engine.call("operations/copyfile", files(item.path, to))
         }
     }
 
-    private fun copy(srcFs: String, src: String, dstFs: String, dst: String) {
+    /** Mueve o cambia el nombre. El destino no debe existir, salvo si solo cambian las mayúsculas. */
+    fun move(path: String, isDir: Boolean, to: String) {
+        if (!isDir) {
+            Engine.call("operations/movefile", files(path, to))
+            return
+        }
+        if (path.equals(to, ignoreCase = true)) {
+            val step = "$to ${UUID.randomUUID().toString().take(8)}"
+            Engine.call("sync/move", folders(path, step))
+            Engine.call("sync/move", folders(step, to))
+        } else {
+            Engine.call("sync/move", folders(path, to))
+        }
+    }
+
+    /** Envía a la papelera de OneDrive. */
+    fun remove(path: String, isDir: Boolean) {
         Engine.call(
-            "operations/copyfile",
-            JSONObject().put("srcFs", srcFs).put("srcRemote", src).put("dstFs", dstFs).put("dstRemote", dst)
-                // Escribe siempre. Si no, dos guardados del mismo tamaño en el mismo segundo parecerían iguales.
-                .put("_config", JSONObject().put("IgnoreTimes", true)),
+            if (isDir) "operations/purge" else "operations/deletefile",
+            JSONObject().put("fs", FS).put("remote", path),
         )
     }
 
-    private inline fun time(block: () -> Unit): Long {
-        val start = System.nanoTime()
-        block()
-        return (System.nanoTime() - start) / 1_000_000
+    private fun files(from: String, to: String) =
+        JSONObject().put("srcFs", FS).put("srcRemote", from).put("dstFs", FS).put("dstRemote", to)
+
+    private fun folders(from: String, to: String) =
+        JSONObject().put("srcFs", FS + from).put("dstFs", FS + to)
+            .put("createEmptySrcDirs", true).put("deleteEmptySrcDirs", true)
+
+    /** Bytes recibidos o enviados por la transferencia en curso. */
+    fun transferred(): Long =
+        Engine.call("core/stats").optJSONArray("transferring")?.optJSONObject(0)?.optLong("bytes") ?: 0
+
+    private fun copy(srcFs: String, src: String, dstFs: String, dst: String) {
+        // IgnoreTimes: escribe siempre. Si no, dos guardados del mismo tamaño en el mismo segundo parecerían iguales.
+        // IgnoreSize e IgnoreChecksum: si Rclone ve que lo recibido no coincide, BORRA el destino. OneDrive retoca
+        // los documentos de Office, así que borraría el original. La comprobación la hace Syncer, sin borrar nada.
+        val config = JSONObject().put("IgnoreTimes", true).put("IgnoreSize", true).put("IgnoreChecksum", true)
+        Engine.call(
+            "operations/copyfile",
+            JSONObject().put("srcFs", srcFs).put("srcRemote", src).put("dstFs", dstFs).put("dstRemote", dst)
+                .put("_config", config),
+        )
     }
 }

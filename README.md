@@ -2,25 +2,30 @@
 
 Gestor de archivos para Android con SMB, FTP y OneDrive. Su requisito principal es que ningún cambio se pierda sin aviso.
 
-**Estado: fase 0.2, prueba de subidas seguras.** Todavía no es un gestor de archivos.
+**Estado: 1.0, OneDrive.** Es reciente: pruébala antes con archivos de los que tengas copia. El almacenamiento del móvil, SMB y FTP llegan en las siguientes entregas.
 
-## Qué hace la 0.2
+## Qué hace
 
-- Conecta con OneDrive, con Rclone integrado en la app.
-- Abre archivos de `DOCFiles-pruebas` con el editor que elijas. El resto de carpetas es de solo lectura hasta superar esta fase.
-- Sube cada guardado y comprueba el resultado antes de marcarlo como «Subido».
-- Reanuda lo pendiente al volver la red, al reabrir la app y tras reiniciar.
-- Si el original cambió mientras editabas, conserva las dos versiones. La copia lleva la fecha y el nombre del dispositivo.
+- Tocar el icono selecciona; tocar el nombre abre.
+- Pestañas que se cambian deslizando, favoritos, historial y elementos fijados arriba.
+- Al seleccionar, una tira copia o mueve a otra pestaña, a una carpeta reciente o a un favorito.
+- Filtra al escribir y, con Intro, busca en las subcarpetas.
+- Crea, copia, mueve, cambia el nombre y borra. Nunca sobrescribe: si hay algo con el mismo nombre, pregunta.
+- Edita con cualquier app, también Word, Excel y PowerPoint actuales, y recuerda cuál usas para cada tipo.
+- Accesos a archivos y carpetas en la pantalla de inicio de Android.
 
-Los archivos de Office y HTML aún no se editan, porque OneDrive puede modificarlos al recibirlos.
+Se abren solo para leer las imágenes, el audio, los vídeos, los comprimidos, HTML y los formatos antiguos de Office. OneDrive puede cambiar estos dos últimos al recibirlos, y no hay forma segura de comprobarlos.
+
+Lo borrado va a la papelera de OneDrive.
 
 ## Cómo protege los cambios
 
 1. El editor trabaja sobre una copia permanente, nunca sobre un temporal.
 2. El cambio se anota en disco antes de subirlo.
 3. Justo antes de subir, se compara la huella del original con la que tenía al abrirlo.
-4. Tras subir, se comprueba que la huella en OneDrive es la de lo enviado.
-5. Las copias ya subidas se borran del móvil tras 7 días sin uso. Las que tienen cambios, nunca.
+4. Tras subir, se comprueba que la huella en OneDrive es la de lo enviado. En Office, que OneDrive retoca, se compara el contenido del documento.
+5. No se puede mover, renombrar ni borrar algo que tenga cambios sin subir.
+6. Las copias ya subidas se borran del móvil tras 7 días sin uso. Las que tienen cambios, nunca.
 
 Desinstalar la app o borrar sus datos sí elimina lo que no se haya subido.
 

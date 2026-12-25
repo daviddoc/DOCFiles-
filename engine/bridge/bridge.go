@@ -22,6 +22,7 @@ import (
 	_ "github.com/rclone/rclone/backend/onedrive"
 	_ "github.com/rclone/rclone/backend/smb"
 	_ "github.com/rclone/rclone/fs/operations" // registra operations/*
+	_ "github.com/rclone/rclone/fs/sync"       // registra sync/*
 )
 
 var (

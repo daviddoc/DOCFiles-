@@ -16,6 +16,9 @@ class FakeRemote : Remote {
     var kill = false
     var uploads = 0
     var beforeUpload: () -> Unit = {}
+
+    /** Cambios que hace el servidor al recibir un documento, como OneDrive con Office. */
+    var rewrite: (String, ByteArray) -> ByteArray = { _, b -> b }
     var afterDownload: () -> Unit = {}
 
     /** Punto de corte antes y después de cada operación remota. */
@@ -31,7 +34,7 @@ class FakeRemote : Remote {
     override fun stat(path: String): RemoteState? { point(); return files[path]?.let(::state) }
     override fun download(path: String, target: File) { point(); target.writeBytes(files[path]!!); afterDownload(); point() }
     override fun upload(source: File, path: String) {
-        point(); beforeUpload(); uploads++; files[path] = source.readBytes(); point()
+        point(); beforeUpload(); uploads++; files[path] = rewrite(path, source.readBytes()); point()
     }
     override fun hash(file: File) = state(file.readBytes()).hash
 }
@@ -42,6 +45,25 @@ fun test(name: String, body: (File) -> Unit) {
     try { body(dir); passed++; println("ok     $name") } catch (e: Throwable) { println("FALLA  $name"); throw e } finally { dir.deleteRecursively() }
 }
 
+fun docx(text: String, stamp: String = "") = java.io.ByteArrayOutputStream().also { out ->
+    java.util.zip.ZipOutputStream(out).use { z ->
+        fun put(n: String, t: String) { z.putNextEntry(java.util.zip.ZipEntry(n)); z.write(t.toByteArray()); z.closeEntry() }
+        put("[Content_Types].xml", "tipos$stamp"); put("word/document.xml", text); put("word/_rels/document.xml.rels", "r$stamp")
+        if (stamp.isNotEmpty()) put("docProps/custom.xml", stamp)
+    }
+}.toByteArray()
+
+fun textOf(b: ByteArray): String = java.util.zip.ZipInputStream(b.inputStream()).use { z ->
+    generateSequence { z.nextEntry }.first { it.name == "word/document.xml" }; String(z.readBytes())
+}
+
+/** Servidor que añade sus datos a cada documento recibido, siempre distintos. */
+fun officeServer(vararg files: Pair<String, ByteArray>) = FakeRemote().apply {
+    this.files.putAll(files)
+    rewrite = { _, b -> docx(textOf(b), "sello ${uploads}") }
+}
+
+const val W = "Trabajo/acta.docx"
 const val P = "DOCFiles-pruebas/notas.md"
 
 fun main() {
@@ -112,10 +134,10 @@ fun main() {
         val old = y.open(P); check(y.open(P).id == old.id)
         r.files[P] = "del pc".toByteArray()
         val new = y.open(P)
-        check(new.id != old.id && s.content(new.id).readText() == "del pc" && s.visible().size == 1)
+        check(new.id != old.id && s.content(new.id).readText() == "del pc" && s.visible().isEmpty())
         s.content(old.id).writeText("uno, editado"); check(y.syncAll() == 0)
         check(String(r.files[P]!!) == "del pc" && r.files.values.any { String(it) == "uno, editado" })
-        check(s.visible().size == 2 && y.open(P).id == new.id)
+        check(s.visible().size == 1 && y.open(P).id == new.id)
         s.content(new.id).writeText("del pc, editado"); check(y.syncAll() == 0)
         check(String(r.files[P]!!) == "del pc, editado" && r.files.size == 2)
     }
@@ -154,6 +176,74 @@ fun main() {
         val s = WorkStore(d); val y = Syncer(s, r, 60_000)
         val i = y.open(P); s.content(i.id).writeText("a medias")
         check(y.syncAll() == 1 && r.uploads == 0 && s.get(i.id)!!.state == SyncState.PENDING)
+    }
+
+    test("Office: OneDrive retoca el documento y no hay conflicto falso") { d ->
+        val r = officeServer(W to docx("uno")); val s = WorkStore(d); val y = Syncer(s, r, 0)
+        val i = y.open(W)
+        for (t in listOf("dos", "tres", "cuatro")) {
+            s.content(i.id).writeBytes(docx(t))
+            check(y.syncAll() == 0 && textOf(r.files[W]!!) == t && r.files.size == 1 && s.get(i.id)!!.state == SyncState.SYNCED)
+        }
+        // El servidor vuelve a retocarlo más tarde, sin cambiar lo escrito.
+        r.files[W] = docx("cuatro", "otro sello"); s.content(i.id).writeBytes(docx("cinco"))
+        check(y.syncAll() == 0 && textOf(r.files[W]!!) == "cinco" && r.files.size == 1)
+        check(y.open(W).id == i.id)
+    }
+    test("Office: un cambio ajeno sí es conflicto") { d ->
+        val r = officeServer(W to docx("uno")); val s = WorkStore(d); val y = Syncer(s, r, 0)
+        val i = y.open(W); s.content(i.id).writeBytes(docx("mío")); r.files[W] = docx("ajeno", "x")
+        check(y.syncAll() == 0 && textOf(r.files[W]!!) == "ajeno" && r.files.size == 2 && r.files.values.any { textOf(it) == "mío" })
+    }
+    test("Office: una subida estropeada no se da por buena") { d ->
+        val r = officeServer(W to docx("uno")); r.rewrite = { _, _ -> docx("roto") }
+        val s = WorkStore(d); val y = Syncer(s, r, 0)
+        val i = y.open(W); s.content(i.id).writeBytes(docx("mío"))
+        check(y.syncAll() == 1 && s.get(i.id)!!.state == SyncState.ERROR && textOf(s.content(i.id).readBytes()) == "mío")
+    }
+    for (kill in listOf(false, true)) test("Office: corte en cada paso, proceso muerto=$kill") {
+        var at = 0
+        while (true) {
+            val dir = File(it, "$at"); val r = officeServer(W to docx("uno")); val s = WorkStore(dir)
+            val i = Syncer(s, r, 0).open(W); s.content(i.id).writeBytes(docx("mío")); r.step = 0; r.failAt = at; r.kill = kill
+            try { Syncer(s, r, 0).syncAll() } catch (e: Killed) {}
+            val cut = r.failAt == -1; r.failAt = -1
+            check(Syncer(WorkStore(dir), r, 0).syncAll() == 0) { "paso $at" }
+            check(r.files.size == 1 && textOf(r.files[W]!!) == "mío") { "paso $at: ${r.files.keys}" }
+            if (!cut) break
+            at++
+        }
+        check(at >= 6)
+    }
+    test("mover: la copia de trabajo sigue al archivo") { d ->
+        val r = FakeRemote().apply { files["A/n.md"] = "uno".toByteArray() }
+        val s = WorkStore(d); val y = Syncer(s, r, 0); val i = y.open("A/n.md")
+        y.alter("A", "B/C") { r.files["B/C/n.md"] = r.files.remove("A/n.md")!! }
+        s.content(i.id).writeText("dos")
+        check(y.syncAll() == 0 && r.files.size == 1 && String(r.files["B/C/n.md"]!!) == "dos")
+    }
+    test("no se mueve ni se borra con cambios sin subir") { d ->
+        val r = FakeRemote().apply { files["A/n.md"] = "uno".toByteArray() }
+        val s = WorkStore(d); val y = Syncer(s, r, 0); val i = y.open("A/n.md"); s.content(i.id).writeText("dos")
+        check(runCatching { y.alter("a") { error("no debía ejecutarse") } }.exceptionOrNull() is IOException)
+        y.alter("AB") { }
+        check(y.syncAll() == 0); y.alter("A") { r.files.clear() }
+        s.content(i.id).writeText("tres"); check(y.syncAll() == 0 && String(r.files.values.single()) == "tres")
+    }
+    test("solo se enseña lo editado") { d ->
+        val r = FakeRemote().apply { files[P] = "uno".toByteArray() }
+        val s = WorkStore(d); val y = Syncer(s, r, 0); val i = y.open(P); check(s.visible().isEmpty())
+        s.content(i.id).writeText("dos"); y.syncAll(); check(s.visible().size == 1)
+    }
+    test("rutas y nombres") {
+        check(Paths.moved("A/b/c.md", "A", "Z/A") == "Z/A/b/c.md" && Paths.moved("AB/c", "A", "Z") == "AB/c")
+        check(Paths.free("nota.md", false) { it in setOf("nota.md", "nota (2).md") } == "nota (3).md")
+        check(Paths.free("v1.2", true) { it == "v1.2" } == "v1.2 (2)" && Paths.free(".env", false) { it == ".env" } == ".env (2)")
+        check(Paths.problem("a/b") != null && Paths.problem("a.") != null && Paths.problem(" a") != null && Paths.problem("! ≡ 01 AGENDA.md") == null)
+        val f = Paths.matcher("rubrica *.md"); check(f("Rúbrica oral.md") && !f("Rúbrica oral.txt")); check(Paths.matcher("oral rubr")("Rúbrica ORAL.md"))
+        check(Paths.matcher("*.md")("Año.MD") && !Paths.matcher("*.md")("a.mdx") && Paths.matcher("a.c")("a.c") && !Paths.matcher("a.c")("abc"))
+        check(listOf("Nota 10", "nota 2", "Ábaco", "Nota 02b").sortedWith(Paths.natural) == listOf("Ábaco", "nota 2", "Nota 02b", "Nota 10"))
+        check(Paths.extension("a/.env") == "" && Paths.extension("b.c/d") == "")
     }
 
     // Corte o muerte del proceso en cada operación remota, con y sin conflicto.
