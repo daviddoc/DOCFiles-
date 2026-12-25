@@ -437,9 +437,15 @@ def _():
     time.sleep(6)
     hostwrite("/srv/smb/remoto.txt", "del ordenador")
     edit("remoto.txt", "otra vez en el movil")
-    ok("un conflicto conserva las dos versiones", until(lambda: len(os.listdir("/srv/smb")) == 2, 60), str(os.listdir("/srv/smb")))
-    texts = sorted(host("/srv/smb/" + f) or "" for f in os.listdir("/srv/smb"))
-    ok("cada una con su texto", texts == ["del ordenador", "otra vez en el movil"], str(texts))
+    # Durante la subida se ve un nombre provisional: cuenta lo que queda al final.
+    state = lambda: {f: host("/srv/smb/" + f) for f in os.listdir("/srv/smb")}
+    settled = until(lambda: len(state()) == 2 and not any(f.startswith("docfiles-parte") for f in state()), 60)
+    time.sleep(3)
+    now = state()
+    ok("un conflicto conserva las dos versiones", settled and len(now) == 2, str(now))
+    ok("el original tiene lo del ordenador", now.get("remoto.txt") == "del ordenador", str(now))
+    ok("la copia tiene lo del movil", any("conflicto" in f and v == "otra vez en el movil" for f, v in now.items()), str(now))
+    print("       ", now)
 
 
 @step("copiar-movil-smb")
