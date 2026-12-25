@@ -121,6 +121,9 @@ read = lambda p: sh(f"cat '{BASE}/{p}'")
 apk = sys.argv[1]
 print(adb("install", "-r", apk))
 adb("logcat", "-c")
+# El lanzador del emulador a veces se bloquea y su aviso taparía la app. Los nuestros se ven en el registro.
+sh("settings put global hide_error_dialogs 1; input keyevent 4")
+time.sleep(20)
 sh(f"rm -rf {BASE}; mkdir -p {BASE}/carpeta/dentro {BASE}/destino")
 for name, text in [("uno.md", "contenido uno"), ("dos.md", "contenido dos"), ("Tres.TXT", "contenido tres"),
                    ("carpeta/cuatro.md", "contenido cuatro"), ("carpeta/dentro/cinco.md", "contenido cinco")]:
