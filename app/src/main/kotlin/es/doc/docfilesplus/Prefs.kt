@@ -12,9 +12,9 @@ object Prefs {
 
     private var store: SharedPreferences? = null
 
-    var startFolder = ""
+    var startFolder = "onedrive:"
         private set
-    var tabs = listOf("")
+    var tabs = listOf("onedrive:")
         private set
     var favorites = listOf<String>()
         private set
@@ -45,7 +45,8 @@ object Prefs {
     fun load(context: Context) {
         if (store != null) return
         store = context.applicationContext.getSharedPreferences("ajustes", Context.MODE_PRIVATE)
-        store?.getString("json", null)?.let { runCatching { read(JSONObject(it)) } }
+        val saved = store?.getString("json", null)
+        if (saved != null) runCatching { read(JSONObject(saved)) } else favorites = listOf("movil:", "movil:Download")
     }
 
     @Synchronized
@@ -112,20 +113,19 @@ object Prefs {
     }
 
     private const val HISTORY = 30
-    private const val PREFIX = "onedrive:"
 
-    /** Las rutas llevan el nombre de la conexión, para cuando haya más de una. */
+    /** Las rutas llevan delante el sitio: onedrive:, movil:… */
     fun write(): JSONObject = JSONObject()
         .put("app", "DOCFiles+").put("formato", 1)
-        .put("inicio", PREFIX + startFolder)
+        .put("inicio", startFolder)
         .put("pestanas", paths(tabs)).put("favoritos", paths(favorites)).put("historial", paths(history))
-        .put("fijados", JSONObject().also { o -> pins.forEach { (k, v) -> o.put(PREFIX + k, JSONArray(v)) } })
+        .put("fijados", JSONObject().also { o -> pins.forEach { (k, v) -> o.put(k, JSONArray(v)) } })
         .put("editores", JSONObject(editors))
         .put("orden", sort.name).put("ascendente", ascending)
         .put("carpetasPrimero", foldersFirst).put("ocultos", showHidden).put("conexiones", showConnections)
         .put("historialEnTira", stripHistory).put("letra", textSize).put("lugarPestanas", tabsPlace.name)
 
-    private fun paths(list: List<String>) = JSONArray(list.map { PREFIX + it })
+    private fun paths(list: List<String>) = JSONArray(list)
 
     /** Lee primero todo y solo entonces lo aplica: un archivo dañado no deja los ajustes a medias. */
     fun import(text: String) {
@@ -136,9 +136,9 @@ object Prefs {
     }
 
     private fun read(o: JSONObject) {
-        fun path(s: String) = s.removePrefix(PREFIX)
+        fun path(s: String) = s.also { require(Paths.place(it).isNotEmpty()) { "Ruta no válida: $it" } }
         fun list(a: JSONArray?) = (0 until (a?.length() ?: 0)).map { a!!.getString(it) }
-        val newTabs = list(o.optJSONArray("pestanas")).map(::path).ifEmpty { listOf("") }
+        val newTabs = list(o.optJSONArray("pestanas")).map(::path).ifEmpty { listOf("onedrive:") }
         val newFavorites = list(o.optJSONArray("favoritos")).map(::path)
         val newHistory = list(o.optJSONArray("historial")).map(::path)
         val pinned = o.optJSONObject("fijados") ?: JSONObject()
@@ -146,9 +146,10 @@ object Prefs {
         val apps = o.optJSONObject("editores") ?: JSONObject()
         val newEditors = apps.keys().asSequence().associateWith { apps.getString(it) }
         val newSort = Sort.valueOf(o.optString("orden", Sort.NAME.name))
+        val newStart = path(o.optString("inicio", "onedrive:"))
         val newPlace = TabsPlace.valueOf(o.optString("lugarPestanas", TabsPlace.BOTTOM.name))
 
-        startFolder = path(o.optString("inicio"))
+        startFolder = newStart
         tabs = newTabs
         favorites = newFavorites
         history = newHistory

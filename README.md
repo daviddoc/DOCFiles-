@@ -2,7 +2,7 @@
 
 Gestor de archivos para Android con SMB, FTP y OneDrive. Su requisito principal es que ningún cambio se pierda sin aviso.
 
-**Estado: 1.0, OneDrive.** Es reciente: pruébala antes con archivos de los que tengas copia. El almacenamiento del móvil, SMB y FTP llegan en las siguientes entregas.
+**Estado: 1.1, OneDrive y almacenamiento del dispositivo.** Es reciente: pruébala antes con archivos de los que tengas copia. SMB y FTP llegan en la siguiente entrega.
 
 ## Qué hace
 
@@ -10,13 +10,17 @@ Gestor de archivos para Android con SMB, FTP y OneDrive. Su requisito principal 
 - Pestañas que se cambian deslizando, favoritos, historial y elementos fijados arriba.
 - Al seleccionar, una tira copia o mueve a otra pestaña, a una carpeta reciente o a un favorito.
 - Filtra al escribir y, con Intro, busca en las subcarpetas.
+- Copia y mueve entre el móvil, sus tarjetas y OneDrive. Al mover, el original solo se quita cuando la copia está comprobada.
 - Crea, copia, mueve, cambia el nombre y borra. Nunca sobrescribe: si hay algo con el mismo nombre, pregunta.
 - Edita con cualquier app, también Word, Excel y PowerPoint actuales, y recuerda cuál usas para cada tipo.
+- Comprime en ZIP y 7Z, con contraseña si quieres, y extrae también RAR, TAR y otros.
+- Cambia muchos nombres de una vez y enseña antes cómo quedarán.
+- Aplicaciones: abrir, desinstalar y guardar o compartir su APK.
 - Accesos a archivos y carpetas en la pantalla de inicio de Android.
 
-Se abren solo para leer las imágenes, el audio, los vídeos, los comprimidos, HTML y los formatos antiguos de Office. OneDrive puede cambiar estos dos últimos al recibirlos, y no hay forma segura de comprobarlos.
+En OneDrive se abren solo para leer las imágenes, el audio, los vídeos, los comprimidos, HTML y los formatos antiguos de Office. OneDrive puede cambiar estos dos últimos al recibirlos, y no hay forma segura de comprobarlos.
 
-Lo borrado va a la papelera de OneDrive.
+Lo borrado de OneDrive va a su papelera. Lo borrado del dispositivo se guarda 30 días en la papelera de la app, una carpeta oculta del mismo almacenamiento.
 
 ## Cómo protege los cambios
 
@@ -34,10 +38,10 @@ Desinstalar la app o borrar sus datos sí elimina lo que no se haya subido.
 | Carpeta | Contenido |
 |---|---|
 | `engine/` | Puente en Go con Rclone 1.76.1: almacenamiento local, OneDrive, SMB y FTP |
-| `app/` | App en Kotlin, sin bibliotecas añadidas |
-| `tests/` | Pruebas de las subidas con cortes simulados en cada paso |
+| `app/` | App en Kotlin. Solo añade bibliotecas para los comprimidos |
+| `tests/` | Pruebas de subidas y copias con cortes simulados, y recorrido por la app en un emulador |
 
-SMB y FTP van en el motor para medir el tamaño real, pero aún no aparecen en la app.
+SMB y FTP van en el motor, pero aún no aparecen en la app.
 
 ## Compilar
 
@@ -49,10 +53,11 @@ La clave de firma está en el repositorio, así que la firma no demuestra quién
 
 ## Privacidad
 
+- Los permisos de archivos y de ver las aplicaciones instaladas se usan solo dentro de la app.
 - La sesión se guarda solo en el dispositivo, cifrada, y queda fuera de las copias de seguridad.
 - La app habla directamente con Microsoft. No tiene servidores propios ni estadísticas.
 - Usa el identificador que Rclone comparte entre sus usuarios. Una organización puede bloquearlo.
 
 ## Licencia
 
-MIT. Rclone conserva su propia licencia MIT, incluida en `THIRD_PARTY.txt`.
+MIT. Rclone y las demás bibliotecas conservan sus licencias, incluidas en `THIRD_PARTY.txt`.

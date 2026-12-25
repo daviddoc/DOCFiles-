@@ -24,6 +24,16 @@ class WorkProvider : ContentProvider() {
         return item ?: throw FileNotFoundException("Esta copia ya no existe. Ábrela de nuevo desde DOCFiles+.")
     }
 
+    /** Archivo del propio dispositivo: /disco/sitio/ruta. El editor escribe directamente en él. */
+    private fun onDisk(uri: Uri): File? {
+        val parts = uri.pathSegments
+        if (parts.firstOrNull() != DISK || parts.size < 3) return null
+        Disks.refresh(context!!)
+        val file = Disks.find("${parts[1]}:")?.file(parts.drop(2).joinToString("/"))
+        if (file == null || !file.isFile) throw FileNotFoundException("El archivo ya no está ahí")
+        return file
+    }
+
     /** Copias para el menú Compartir: /compartir/lote/número/nombre. */
     private fun shared(uri: Uri): File? {
         val parts = uri.pathSegments
@@ -35,6 +45,9 @@ class WorkProvider : ContentProvider() {
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        onDisk(uri)?.let { file ->
+            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode) and ParcelFileDescriptor.MODE_CREATE.inv())
+        }
         shared(uri)?.let { file ->
             if (mode != "r") throw SecurityException("Solo lectura")
             return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -49,13 +62,13 @@ class WorkProvider : ContentProvider() {
         return ParcelFileDescriptor.open(file, flags, handler) { WatchService.changed(app) }
     }
 
-    override fun getType(uri: Uri): String? = runCatching { Work.mimeType(shared(uri)?.name ?: item(uri).name) }.getOrNull()
+    override fun getType(uri: Uri): String? = runCatching { Work.mimeType((onDisk(uri) ?: shared(uri))?.name ?: item(uri).name) }.getOrNull()
 
     override fun query(
         uri: Uri, projection: Array<String>?, selection: String?, args: Array<String>?, order: String?,
     ): Cursor? {
         val (name, size) = runCatching {
-            shared(uri)?.let { it.name to it.length() }
+            (onDisk(uri) ?: shared(uri))?.let { it.name to it.length() }
                 ?: item(uri).let { it.name to Work.store(context!!).content(it.id).length() }
         }.getOrNull() ?: return null
         val columns = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
@@ -78,6 +91,13 @@ class WorkProvider : ContentProvider() {
 
     companion object {
         const val SHARE = "compartir"
+        const val DISK = "disco"
+
+        private fun uri(parts: List<String>): Uri =
+            Uri.Builder().scheme("content").authority(AUTHORITY).apply { parts.forEach(::appendPath) }.build()
+
+        fun disk(path: String) = uri(listOf(DISK, Paths.place(path)) + Paths.raw(path).split('/'))
+        fun share(file: File) = uri(listOf(SHARE) + file.path.substringAfter("/$SHARE/").split('/'))
         const val AUTHORITY = "es.doc.docfilesplus.work"
     }
 }

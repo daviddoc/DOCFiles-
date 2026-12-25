@@ -3,12 +3,17 @@ package es.doc.docfilesplus
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 /** Estado que debe sobrevivir a la pantalla. Se modifica solo en el hilo principal. */
 object Session {
+    /** Lo que lleva 30 días en la papelera del dispositivo se borra. */
+    private const val TRASH_MS = 30L * 24 * 60 * 60 * 1000
+
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
 
@@ -49,7 +54,13 @@ object Session {
             Engine.start(app)
             // Restos de otras sesiones.
             Prefs.load(app)
-            app.cacheDir.listFiles()?.filter { it.name.startsWith("prueba-") || it.name == "descarga" || it.name == "compartir" }
+            if (Disks.hasAccess(app)) {
+                val old = System.currentTimeMillis() - TRASH_MS
+                Disks.local.forEach { disk -> runCatching { disk.trash.cleanUp(old) } }
+            }
+            // Solo lo anterior a este arranque: puede haber ya una copia en marcha.
+            val launched = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime())
+            app.cacheDir.listFiles()?.filter { it.lastModified() < launched }?.filter { it.name.startsWith("prueba-") || it.name.startsWith("temporal-") || it.name == "compartir" }
                 ?.forEach { it.deleteRecursively() }
             // Compara las copias de trabajo por si algún cambio no llegó a anotarse.
             Work.syncer(app).scan()
@@ -58,7 +69,7 @@ object Session {
         }) {
             started = true
             connected = it
-            if (it) Browser.start()
+            if (it) Browser.reload()
         }
     }
 
@@ -94,7 +105,7 @@ object Session {
                 LoginService.stop()
                 result.onSuccess {
                     connected = true
-                    Browser.start()
+                    Browser.reload()
                 }.onFailure { message = "No se ha podido conectar" to explain(it) }
                 changed()
             }

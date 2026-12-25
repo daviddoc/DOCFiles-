@@ -5,14 +5,6 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-data class RemoteItem(
-    val name: String,
-    val path: String,
-    val isDir: Boolean,
-    val size: Long,
-    val modified: String,
-)
-
 data class Choice(val value: String, val label: String)
 
 /** Operaciones de OneDrive. Todas bloquean. */
@@ -20,6 +12,7 @@ object OneDrive : Remote {
     private const val REMOTE = "onedrive"
     private const val FS = "$REMOTE:"
     private const val HASH = "quickxor"
+    private const val GROUP = "traspaso"
     private const val EMPTY = "vacio"
 
     /** Biblioteca conectada; vacío si no hay sesión. */
@@ -150,20 +143,18 @@ object OneDrive : Remote {
         }
     }
 
-    /** Nombres que ya hay en una carpeta. Falla si no se puede leer: nunca se supone que está vacía. */
-    fun names(folder: String): Set<String> = list(folder).map { it.name.lowercase() }.toSet()
-
     fun makeFolder(path: String) {
         Engine.call("operations/mkdir", JSONObject().put("fs", FS).put("remote", path))
     }
 
     /** Copia dentro de OneDrive. El destino no debe existir. */
-    fun duplicate(item: RemoteItem, to: String) {
-        if (item.isDir) {
-            Engine.call("sync/copy", folders(item.path, to))
-        } else {
-            Engine.call("operations/copyfile", files(item.path, to))
-        }
+    fun duplicate(path: String, isDir: Boolean, to: String) {
+        if (isDir) Engine.call("sync/copy", folders(path, to)) else Engine.call("operations/copyfile", files(path, to))
+    }
+
+    /** Corta la descarga o la subida en curso. */
+    fun stopTransfers() {
+        runCatching { Engine.call("job/stopgroup", JSONObject().put("group", GROUP)) }
     }
 
     /** Mueve o cambia el nombre. El destino no debe existir, salvo si solo cambian las mayúsculas. */
@@ -198,7 +189,7 @@ object OneDrive : Remote {
 
     /** Bytes recibidos o enviados por la transferencia en curso. */
     fun transferred(): Long =
-        Engine.call("core/stats").optJSONArray("transferring")?.optJSONObject(0)?.optLong("bytes") ?: 0
+        Engine.call("core/stats", JSONObject().put("group", GROUP)).optJSONArray("transferring")?.optJSONObject(0)?.optLong("bytes") ?: 0
 
     private fun copy(srcFs: String, src: String, dstFs: String, dst: String) {
         // IgnoreTimes: escribe siempre. Si no, dos guardados del mismo tamaño en el mismo segundo parecerían iguales.
@@ -208,7 +199,7 @@ object OneDrive : Remote {
         Engine.call(
             "operations/copyfile",
             JSONObject().put("srcFs", srcFs).put("srcRemote", src).put("dstFs", dstFs).put("dstRemote", dst)
-                .put("_config", config),
+                .put("_config", config).put("_group", GROUP),
         )
     }
 }

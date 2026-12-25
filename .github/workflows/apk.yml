@@ -39,11 +39,15 @@ jobs:
         working-directory: engine
         run: go test ./bridge
 
-      - name: Probar las subidas seguras
+      - name: Probar las subidas y los archivos
+        env:
+          LC_ALL: C.UTF-8
         run: |
           S=app/src/main/kotlin/es/doc/docfilesplus
-          kotlinc $S/WorkStore.kt $S/Syncer.kt $S/Office.kt $S/Paths.kt tests/SyncerTest.kt -include-runtime -d /tmp/pruebas.jar
-          java -cp /tmp/pruebas.jar SyncerTestKt
+          gradle --no-daemon -q :app:pruebasLibs
+          L=$(ls app/build/pruebas/*.jar | tr '\n' ':')
+          kotlinc -cp "$L" $S/{WorkStore,Syncer,Office,Paths,LocalDisk,Archives,Rename}.kt tests/*.kt -include-runtime -d /tmp/pruebas.jar
+          java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -cp "/tmp/pruebas.jar:$L" SyncerTestKt
 
       - name: Compilar el motor para Android
         working-directory: engine
@@ -81,5 +85,5 @@ jobs:
           gh release create ultima dist/DOCFilesPlus.apk \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "DOCFiles+ 1.0.$GITHUB_RUN_NUMBER" \
+            --title "DOCFiles+ 1.1.$GITHUB_RUN_NUMBER" \
             --notes "APK para Android 10 o posterior (ARM64). Compilación $GITHUB_RUN_NUMBER, $GITHUB_SHA."

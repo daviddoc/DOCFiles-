@@ -1,10 +1,25 @@
 package es.doc.docfilesplus
 
-/** Rutas y nombres. Sin Android, para poder probarlo. La carpeta raíz es la ruta vacía. */
+data class RemoteItem(
+    val name: String,
+    /** Con el sitio delante: «onedrive:Trabajo/nota.md» o «movil:Download». */
+    val path: String,
+    val isDir: Boolean,
+    val size: Long,
+    val modified: String,
+)
+
+/**
+ * Rutas y nombres. Sin Android, para poder probarlo. La raíz es la ruta vacía o, con el
+ * sitio delante, «onedrive:». Los dos puntos no pueden formar parte de un nombre.
+ */
 object Paths {
-    fun name(path: String) = path.substringAfterLast('/')
-    fun parent(path: String) = path.substringBeforeLast('/', "")
-    fun join(folder: String, name: String) = if (folder.isEmpty()) name else "$folder/$name"
+    fun name(path: String) = path.substringAfterLast('/').substringAfterLast(':')
+    fun parent(path: String) = if ('/' in path) path.substringBeforeLast('/') else path.substring(0, path.indexOf(':') + 1)
+    fun join(folder: String, name: String) = if (isRoot(folder)) folder + name else "$folder/$name"
+    fun isRoot(path: String) = path.isEmpty() || path.endsWith(':')
+    fun place(path: String) = path.substringBefore(':', "")
+    fun raw(path: String) = path.substringAfter(':')
     fun extension(path: String) = name(path).let { n ->
         val dot = n.lastIndexOf('.')
         if (dot > 0) n.substring(dot + 1).lowercase() else ""
@@ -12,7 +27,7 @@ object Paths {
 
     /** ¿Es [path] la carpeta [folder] o algo que hay dentro? OneDrive no distingue mayúsculas. */
     fun inside(path: String, folder: String) =
-        folder.isEmpty() || path.equals(folder, true) || path.startsWith("$folder/", true)
+        isRoot(folder) && path.startsWith(folder, true) || path.equals(folder, true) || path.startsWith("$folder/", true)
 
     /** [path] después de que [from] pase a llamarse [to]. */
     fun moved(path: String, from: String, to: String) = if (inside(path, from)) to + path.substring(from.length) else path

@@ -40,7 +40,7 @@ class SettingsActivity : Activity() {
             choose(title, options.map { "$it" }, options.indexOf(now)) { set(options[it]) }
         }
 
-        row("Carpeta al abrir la app", Browser.label(Prefs.startFolder)) {
+        row("Carpeta al abrir la app", Disks.label(Prefs.startFolder)) {
             message("Carpeta al abrir la app", "Ve a la carpeta que quieras, pulsa ⋮ y elige «Abrir la app siempre aquí».")
         }
         row("Pestañas", place(Prefs.tabsPlace)) {
@@ -141,7 +141,7 @@ class SettingsActivity : Activity() {
                         "Ajustes guardados"
                     } else {
                         Prefs.import(json)
-                        if (Session.connected) Browser.start()
+                        Browser.start(again = true)
                         if (!isDestroyed) draw()
                         "Ajustes cambiados"
                     }

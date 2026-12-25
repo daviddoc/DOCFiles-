@@ -33,7 +33,10 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.PopupMenu
+import android.provider.Settings
 import android.widget.ProgressBar
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import java.time.Instant
@@ -48,6 +51,7 @@ class MainActivity : Activity() {
     private lateinit var subtitle: TextView
     private lateinit var menuButton: android.widget.ImageButton
     private lateinit var upButton: View
+    private lateinit var cancelButton: View
     private lateinit var topTabs: HorizontalScrollView
     private lateinit var bottomTabs: HorizontalScrollView
     private lateinit var progress: ProgressBar
@@ -111,8 +115,10 @@ class MainActivity : Activity() {
         Browser.onChange = ::render
         Work.listeners.add(workChanged)
         readWork()
+        Disks.refresh(this)
+        Browser.start()
         Session.start(this)
-        if (Session.connected) Browser.reload(force = false)
+        Browser.reload(force = false)
         render()
     }
 
@@ -138,7 +144,7 @@ class MainActivity : Activity() {
     private fun readWork() {
         unsent = Work.store(this).list()
             .filter { it.state != SyncState.SYNCED && it.state != SyncState.CONFLICT }
-            .associate { it.remotePath to it.state }
+            .associate { "${Disks.CLOUD}:${it.remotePath}" to it.state }
     }
 
     // ---------- construcción ----------
@@ -157,6 +163,7 @@ class MainActivity : Activity() {
             if (inSelection()) Browser.clearSelection() else openSidebar()
         }
         upButton = Ui.button(this, R.drawable.ic_up, "Subir una carpeta") { Browser.up() }
+        cancelButton = Ui.chip(this, "Cancelar", 0) { Browser.cancel() }
         val top = row(56).apply {
             addView(menuButton, square)
             addView(LinearLayout(context).apply {
@@ -166,6 +173,7 @@ class MainActivity : Activity() {
                 addView(subtitle)
                 setOnClickListener { if (inSelection()) selectionMenu(it) }
             }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+            addView(cancelButton, LinearLayout.LayoutParams(Ui.WRAP, dp(40)))
             addView(upButton, LinearLayout.LayoutParams(dp(52), dp(52)))
         }
         fun scroller() = HorizontalScrollView(this).apply {
@@ -257,9 +265,13 @@ class MainActivity : Activity() {
     /** La selección se ve y se cambia donde se hizo; en otro sitio, solo se lleva para pegarla. */
     private fun inSelection() = Browser.selection?.origin == Browser.path
 
+    /** ¿Se puede leer esta carpeta? OneDrive necesita la sesión, y el dispositivo, el permiso. */
+    private fun isReady(path: String) =
+        if (Disks.isCloud(path)) Session.connected else Disks.find(path) != null && Disks.hasAccess(this)
+
     private fun render() {
         if (isDestroyed) return
-        val connected = Session.connected
+        val connected = isReady(Browser.path)
         val s = Browser.selection.takeIf { inSelection() }
         val items = if (connected) Browser.visible() else emptyList()
 
@@ -269,6 +281,7 @@ class MainActivity : Activity() {
         renderStrip(connected)
         renderBar(connected, s)
         renderSnack()
+        cancelButton.visibility = if (Browser.canCancel) View.VISIBLE else View.GONE
         if (sidebar != null) fillSidebar()
         val busy = Session.busy != null || Session.connecting || Browser.busy != null || Browser.isLoading || Browser.searching
         progress.visibility = if (busy) View.VISIBLE else View.INVISIBLE
@@ -290,7 +303,11 @@ class MainActivity : Activity() {
             Browser.clash = null
             showClash(it)
         }
-        if (connected) shortcut?.takeIf { isResumedNow }?.let { (path, isDir) ->
+        Browser.locked?.let {
+            Browser.locked = null
+            askPassword(it)
+        }
+        shortcut?.takeIf { isResumedNow && isReady(it.first) }?.let { (path, isDir) ->
             shortcut = null
             if (isDir) Browser.go(path) else openFile(path)
         }
@@ -299,7 +316,7 @@ class MainActivity : Activity() {
     private fun renderTop(connected: Boolean, s: Browser.Selection?, items: List<RemoteItem>) {
         menuButton.setImageResource(if (s != null) R.drawable.ic_close else R.drawable.ic_menu)
         menuButton.contentDescription = if (s != null) "Quitar la selección" else "Barra lateral"
-        upButton.visibility = if (connected && Browser.path.isNotEmpty()) View.VISIBLE else View.INVISIBLE
+        upButton.visibility = if (!Paths.isRoot(Browser.path)) View.VISIBLE else View.INVISIBLE
         if (s != null) {
             val chosen = s.items.values
             title.text = if (chosen.size == 1) "1 seleccionado  ▾" else "${chosen.size} seleccionados  ▾"
@@ -307,9 +324,9 @@ class MainActivity : Activity() {
             subtitle.text = if (files.isEmpty()) "Toca para elegir por tipo" else size(files.sumOf { it.size })
             return
         }
-        title.text = if (connected) Browser.label(Browser.path) else "DOCFiles+"
+        title.text = Disks.label(Browser.path)
         val folders = items.count { it.isDir }
-        subtitle.text = Session.busy ?: Browser.busy ?: when {
+        subtitle.text = Browser.busy ?: when {
             !connected -> ""
             Browser.searching -> "${items.size} encontrados, buscando…"
             Browser.found != null -> "${items.size} encontrados"
@@ -320,8 +337,8 @@ class MainActivity : Activity() {
 
     private fun renderTabs(connected: Boolean) {
         val place = Prefs.tabsPlace
-        val hide = !connected || Browser.filter != null
-        topTabs.visibility = if (connected && place == Prefs.TabsPlace.TOP) View.VISIBLE else View.GONE
+        val hide = Browser.filter != null
+        topTabs.visibility = if (place == Prefs.TabsPlace.TOP) View.VISIBLE else View.GONE
         bottomTabs.visibility = if (!hide && place == Prefs.TabsPlace.BOTTOM) View.VISIBLE else View.GONE
         val host = if (place == Prefs.TabsPlace.TOP) topTabs else bottomTabs
         if (host.visibility != View.VISIBLE || !redraw(host, Browser.tabs.map { it.path } to Browser.current)) return
@@ -333,7 +350,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 background = Ui.ripple(0)
                 val mark = View(context).apply { setBackgroundColor(if (on) Ui.ACCENT else Color.TRANSPARENT) }
-                val name = Ui.text(context, Browser.label(tab.path), 15f, if (on) Ui.TEXT else Ui.DIM).apply {
+                val name = Ui.text(context, Disks.label(tab.path), 15f, if (on) Ui.TEXT else Ui.DIM).apply {
                     gravity = Gravity.CENTER
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
@@ -372,11 +389,14 @@ class MainActivity : Activity() {
         }
 
         val message: Pair<String, Pair<String, () -> Unit>?>? = when {
-            Session.connecting ->
+            Disks.find(Browser.path) == null -> "Ese almacenamiento no está conectado" to ("Ir a la carpeta de inicio" to { Browser.go(Prefs.startFolder) })
+            !Disks.isCloud(Browser.path) && !connected ->
+                "Para ver los archivos de este dispositivo, Android pide que se lo permitas a DOCFiles+." to ("Dar permiso" to ::askAccess)
+            Disks.isCloud(Browser.path) && Session.connecting ->
                 "Inicia sesión en el navegador y vuelve aquí.\n\nSi Microsoft pide la aprobación de un administrador, vuelve y pulsa Cancelar." to
                     ("Cancelar" to { Session.cancelConnect() })
-            Session.busy != null -> null
-            !Session.started -> "El motor no ha arrancado" to ("Reintentar" to { Session.start(this) })
+            Disks.isCloud(Browser.path) && !connected && Session.busy != null -> null
+            Disks.isCloud(Browser.path) && !Session.started -> "El motor no ha arrancado" to ("Reintentar" to { Session.start(this) })
             !connected -> "Conecta tu OneDrive para empezar" to ("Conectar" to { Session.connect(this) })
             items.isNotEmpty() -> null
             Browser.error != null -> "No se ha podido leer la carpeta.\n\n${Browser.error}" to ("Reintentar" to { Browser.reload() })
@@ -424,6 +444,10 @@ class MainActivity : Activity() {
             row.addView(group)
             row.addView(Ui.chip(this, "Soltar", R.drawable.ic_close) { Browser.clearSelection() })
         } else {
+            val one = s.items.values.singleOrNull()
+            if (one != null && !one.isDir && Archives.canExtract(one.name)) {
+                row.addView(Ui.chip(this, "Extraer aquí", 0, Ui.ACCENT) { Browser.extract(this, one) })
+            }
             row.addView(group)
             for ((kind, path) in targets) {
                 val icon = when (kind) {
@@ -441,16 +465,16 @@ class MainActivity : Activity() {
 
     /** Si dos carpetas se llaman igual, se añade la de arriba para distinguirlas. */
     private fun clearLabel(path: String, others: List<String>): String {
-        val name = Browser.label(path)
-        val repeated = others.any { it != path && Browser.label(it).equals(name, true) }
-        return if (repeated) "$name (${Browser.label(Paths.parent(path))})" else name
+        val name = Disks.label(path)
+        val repeated = others.any { it != path && Disks.label(it).equals(name, true) }
+        return if (repeated) "$name (${Disks.label(Paths.parent(path))})" else name
     }
 
     private fun askDestination(path: String) {
         val s = Browser.selection ?: return
         AlertDialog.Builder(this)
-            .setTitle(Browser.label(path))
-            .setMessage("OneDrive/$path\n\n${Browser.count(s.items.size)}")
+            .setTitle(Disks.label(path))
+            .setMessage("${Disks.show(path)}\n\n${Browser.count(s.items.size)}")
             .setPositiveButton(if (s.move) "Mover" else "Copiar") { _, _ -> Browser.paste(this, path) }
             .setNeutralButton("Buscar") { _, _ ->
                 // Si ya es una pestaña, se va a ella; si no, se abre en esta y Atrás devuelve aquí.
@@ -497,7 +521,10 @@ class MainActivity : Activity() {
             add(R.drawable.ic_all, "Seleccionar todo") { Browser.select(Browser.visible()) }
             add(R.drawable.ic_more, "Más opciones") { folderMenu(it) }
         } else {
-            add(R.drawable.ic_rename, "Cambiar el nombre", one != null) { selected().singleOrNull()?.let(::askRename) }
+            add(R.drawable.ic_rename, "Cambiar el nombre") {
+                val items = selected()
+                if (items.size == 1) askRename(items[0]) else renameMany(items)
+            }
             add(R.drawable.ic_share, "Compartir", !anyFolder) { share() }
             add(R.drawable.ic_pin, if (allPinned) "Dejar de fijar" else "Fijar arriba", Browser.found == null) {
                 Prefs.setPinned(Browser.path, selected().map { it.name }, !selected().all(Browser::isPinned))
@@ -559,7 +586,7 @@ class MainActivity : Activity() {
             val note = when {
                 state == SyncState.UPLOADING -> "Subiendo"
                 state != null -> "Sin subir"
-                Browser.found != null -> "OneDrive/${Paths.parent(item.path)}"
+                Browser.found != null -> Disks.show(Paths.parent(item.path))
                 pinned -> "Fijado"
                 else -> ""
             }
@@ -637,7 +664,14 @@ class MainActivity : Activity() {
 
     private fun activate(item: RemoteItem) {
         if (item.isDir) return Browser.go(item.path)
-        if (item.size < BIG_FILE) return openFile(item.path)
+        if (Archives.canExtract(item.name)) {
+            AlertDialog.Builder(this).setTitle(item.name)
+                .setItems(arrayOf("Extraer aquí", "Abrir con otra app")) { _, which ->
+                    if (which == 0) Browser.extract(this, item) else openFile(item.path)
+                }.show()
+            return
+        }
+        if (item.size < BIG_FILE || !Disks.isCloud(item.path)) return openFile(item.path)
         AlertDialog.Builder(this)
             .setTitle(item.name)
             .setMessage("Ocupa ${size(item.size)}. Para abrirlo hay que descargarlo entero.")
@@ -647,8 +681,16 @@ class MainActivity : Activity() {
     }
 
     private fun openFile(path: String, choose: Boolean = false) {
+        if (!Disks.isCloud(path)) {
+            try {
+                Work.openLocal(this, path, choose)
+            } catch (e: ActivityNotFoundException) {
+                show("No hay con qué abrirlo", "Instala una app que abra este tipo de archivo.")
+            }
+            return
+        }
         // Sin este permiso la app sube igual, pero no puede avisar en la barra de Android.
-        if (Work.canEdit(path) && Build.VERSION.SDK_INT >= 33 && !askedNotifications &&
+        if (Work.canEdit(Paths.raw(path)) && Build.VERSION.SDK_INT >= 33 && !askedNotifications &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             askedNotifications = true
@@ -668,6 +710,7 @@ class MainActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, results: IntArray) {
+        if (code == 2) return Browser.reload()
         val next = waitingOpen ?: return
         waitingOpen = null
         // El resultado llega antes que onResume, y para abrir otra app hay que estar en pantalla.
@@ -727,7 +770,7 @@ class MainActivity : Activity() {
             },
             if (path == Prefs.startFolder) null else "Abrir la app siempre aquí" to {
                 Prefs.setStart(path)
-                Browser.snack = Browser.Snack("La app se abrirá en «${Browser.label(path)}»", null)
+                Browser.snack = Browser.Snack("La app se abrirá en «${Disks.label(path)}»", null)
                 render()
             },
             "Ajustes" to { startActivity(Intent(this, SettingsActivity::class.java)) },
@@ -741,6 +784,7 @@ class MainActivity : Activity() {
         menu(
             anchor,
             if (one == null || one.isDir) null else "Abrir con…" to { openFile(one.path, choose = true) },
+            if (Browser.found != null) null else "Comprimir…" to { askCompress(items) },
             if (one == null || !one.isDir) null else "Abrir en otra pestaña" to {
                 Browser.clearSelection()
                 Browser.addTab(one.path)
@@ -752,7 +796,7 @@ class MainActivity : Activity() {
             if (one == null) null else "Añadir a la pantalla de inicio" to { addShortcut(one) },
             "Copiar ruta" to {
                 getSystemService(ClipboardManager::class.java)
-                    .setPrimaryClip(ClipData.newPlainText("Ruta", items.joinToString("\n") { "OneDrive/${it.path}" }))
+                    .setPrimaryClip(ClipData.newPlainText("Ruta", items.joinToString("\n") { Disks.find(it.path)?.file(Paths.raw(it.path))?.path ?: Disks.show(it.path) }))
                 Browser.snack = Browser.Snack("Ruta copiada", null)
                 render()
             },
@@ -777,6 +821,85 @@ class MainActivity : Activity() {
                 Browser.select(items.filter { !it.isDir && Paths.extension(it.name) in kinds })
             },
         )
+    }
+
+    private fun askCompress(items: List<RemoteItem>) {
+        val name = EditText(this).apply {
+            setText(items.singleOrNull()?.let { if (it.isDir) it.name else it.name.substringBeforeLast('.') } ?: Disks.label(Browser.path))
+            isSingleLine = true
+            typeface = mono
+            hint = "Nombre"
+        }
+        val kind = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+            Archives.Kind.entries.forEachIndexed { i, k -> addView(RadioButton(context).apply { id = i + 1; text = k.name.let { if (it == "SEVEN") "7Z" else it }; setPadding(0, 0, dp(24), 0) }) }
+            check(1)
+        }
+        val password = passwordField("Contraseña (opcional)")
+        val dialog = AlertDialog.Builder(this).setTitle("Comprimir ${Browser.count(items.size)}")
+            .setView(form(name, kind, password))
+            .setPositiveButton("Comprimir", null).setNegativeButton("Cancelar", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val typed = name.text.toString().trim()
+                val problem = Paths.problem(typed)
+                if (problem != null) {
+                    name.error = problem
+                } else {
+                    dialog.dismiss()
+                    Browser.compress(this, typed, Archives.Kind.entries[kind.checkedRadioButtonId - 1], password.text.toString().ifEmpty { null })
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun askPassword(locked: Browser.Locked) {
+        val field = passwordField("Contraseña")
+        AlertDialog.Builder(this)
+            .setTitle(locked.item.name)
+            .setMessage(if (locked.again) "La contraseña no es correcta. Prueba otra vez." else "Está protegido con contraseña.")
+            .setView(form(field))
+            .setPositiveButton("Extraer") { _, _ -> Browser.extract(this, locked.item, field.text.toString().ifEmpty { null }) }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun passwordField(label: String) = EditText(this).apply {
+        hint = label
+        isSingleLine = true
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+    }
+
+    private fun form(vararg fields: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(20), dp(8), dp(20), 0)
+        fields.forEach { addView(it, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { bottomMargin = dp(10) }) }
+    }
+
+    private fun renameMany(items: List<RemoteItem>) {
+        val shown = Browser.visible().map { it.path }
+        // En el orden en que se ven, que es el que se espera al numerar.
+        val ordered = items.sortedBy { shown.indexOf(it.path) }
+        Browser.prepareRename(ordered) { taken ->
+            if (!isResumedNow) return@prepareRename
+            RenameActivity.items = ordered
+            RenameActivity.taken = taken
+            startActivity(Intent(this, RenameActivity::class.java))
+        }
+    }
+
+    private fun askAccess() {
+        if (Build.VERSION.SDK_INT < 30) {
+            return requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE, Manifest.permission.READ_EXTERNAL_STORAGE), 2)
+        }
+        val mine = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))
+        try {
+            startActivity(mine)
+        } catch (e: ActivityNotFoundException) {
+            startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        }
     }
 
     private fun tabMenu(anchor: View, index: Int) = menu(
@@ -847,16 +970,12 @@ class MainActivity : Activity() {
 
     private fun share() = Browser.share(this) { files ->
         if (!isResumedNow) return@share
-        val uris = ArrayList(files.map { file ->
-            val parts = file.path.substringAfter("/${WorkProvider.SHARE}/").split('/')
-            Uri.Builder().scheme("content").authority(WorkProvider.AUTHORITY).appendPath(WorkProvider.SHARE)
-                .apply { parts.forEach(::appendPath) }.build()
-        })
-        val types = files.map { Work.mimeType(it.name) }.toSet()
+        val uris = ArrayList(files.map { it.second })
+        val types = files.map { Work.mimeType(it.first) }.toSet()
         val send = Intent(if (uris.size == 1) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE).apply {
             type = types.singleOrNull() ?: "*/*"
             if (uris.size == 1) putExtra(Intent.EXTRA_STREAM, uris[0]) else putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-            clipData = ClipData.newRawUri(files[0].name, uris[0]).also { clip ->
+            clipData = ClipData.newRawUri(files[0].first, uris[0]).also { clip ->
                 uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
             }
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -872,7 +991,7 @@ class MainActivity : Activity() {
         }
         val open = Intent(this, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
             .putExtra(EXTRA_PATH, item.path).putExtra(EXTRA_FOLDER, item.isDir)
-        val info = ShortcutInfo.Builder(this, "onedrive:${item.path}")
+        val info = ShortcutInfo.Builder(this, item.path)
             .setShortLabel(item.name).setLongLabel(item.name)
             .setIcon(Icon.createWithResource(this, applicationInfo.icon))
             .setIntent(open).build()
@@ -884,7 +1003,7 @@ class MainActivity : Activity() {
         val one = items.singleOrNull()
         val text = if (one != null) {
             listOf(
-                "Dónde está: OneDrive/${Paths.parent(one.path)}",
+                "Dónde está: ${Disks.show(Paths.parent(one.path))}",
                 if (one.isDir) "Es una carpeta" else "Tamaño: ${size(one.size)} (${one.size} bytes)",
                 "Modificado: ${moment(one, times)}",
             ).joinToString("\n\n")
@@ -931,7 +1050,7 @@ class MainActivity : Activity() {
     private fun fillSidebar() {
         val panel = sidebar?.tag as? ScrollView ?: return
         val waiting = unsent.size
-        val key = listOf(Prefs.version, Browser.tabs.map { it.path }, Browser.current, sidebarHistory, waiting, unsent.values.toList(), Session.connected, Browser.path)
+        val key = listOf(Prefs.version, Browser.tabs.map { it.path }, Browser.current, sidebarHistory, waiting, unsent.values.toList(), Session.connected, Browser.path, Disks.local.map { it.id }, Disks.hasAccess(this))
         if (!redraw(sidebar!!, key)) return
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -945,7 +1064,7 @@ class MainActivity : Activity() {
 
         heading("Pestañas")
         Browser.tabs.forEachIndexed { i, tab ->
-            val row = Ui.row(this, R.drawable.ic_tab, Browser.label(tab.path), on = i == Browser.current) {
+            val row = Ui.row(this, R.drawable.ic_tab, Disks.label(tab.path), on = i == Browser.current) {
                 closeSidebar()
                 Browser.show(i)
             }
@@ -997,14 +1116,22 @@ class MainActivity : Activity() {
 
         if (Prefs.showConnections) {
             heading("Conexiones")
-            column.addView(Ui.row(this, R.drawable.ic_cloud, "OneDrive", if (Session.connected) "" else "Sin conectar") {
-                if (Session.connected) go("") else {
-                    closeSidebar()
-                    Session.connect(this)
-                }
-            })
+            for (disk in Disks.local) {
+                val free = if (Disks.hasAccess(this)) "${size(disk.root.usableSpace)} libres" else ""
+                column.addView(Ui.row(this, R.drawable.ic_device, disk.label, free) { go("${disk.id}:") })
+            }
+            column.addView(Ui.row(this, R.drawable.ic_cloud, "OneDrive", if (Session.connected) "" else "Sin conectar") { go("${Disks.CLOUD}:") })
             column.addView(Ui.line(this))
         }
+        column.addView(Ui.row(this, R.drawable.ic_apps, "Aplicaciones") {
+            closeSidebar()
+            startActivity(Intent(this, AppsActivity::class.java))
+        })
+        column.addView(Ui.row(this, R.drawable.ic_delete, "Papelera") {
+            closeSidebar()
+            startActivity(Intent(this, TrashActivity::class.java))
+        })
+        column.addView(Ui.line(this))
 
         val state = when {
             waiting == 0 -> "Todo subido"

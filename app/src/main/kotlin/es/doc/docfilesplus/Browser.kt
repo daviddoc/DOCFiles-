@@ -25,13 +25,16 @@ object Browser {
     }
 
     class Snack(val text: String, val undo: (() -> Unit)?)
+    /** Un comprimido que pide contraseña. */
+    class Locked(val item: RemoteItem, val again: Boolean)
     class Clash(val names: List<String>, val total: Int, val keepBoth: () -> Unit, val skip: () -> Unit)
 
     private val main = Handler(Looper.getMainLooper())
     private val listers = Executors.newFixedThreadPool(3)
     private val worker = Executors.newSingleThreadExecutor()
 
-    val tabs = mutableListOf(Tab(""))
+    val tabs = mutableListOf(Tab("onedrive:"))
+    private var started = false
     var current = 0
         private set
     val tab get() = tabs[current]
@@ -55,21 +58,32 @@ object Browser {
         private set
     @Volatile private var searchId = 0
 
-    private class Job(var text: String)
+    private class Job(var text: String, val watch: Watch?)
 
     private val jobs = ArrayList<Job>()
     val busy get() = jobs.lastOrNull()?.text
 
+    /** Hay algo en marcha que se puede cancelar. */
+    val canCancel get() = jobs.any { it.watch != null && !it.watch.cancelled }
+    fun cancel() {
+        jobs.mapNotNull { it.watch }.forEach { watch -> thread { watch.cancel() } }
+        jobs.forEach { if (it.watch != null) it.text = "Cancelando…" }
+        changed()
+    }
+
     /** La pantalla los muestra una vez y los borra. */
     var snack: Snack? = null
     var clash: Clash? = null
+    var locked: Locked? = null
     var alert: Pair<String, String>? = null
 
     var onChange: (() -> Unit)? = null
     private fun changed() { onChange?.invoke() }
 
     /** Al arrancar se va siempre a la carpeta de inicio; las demás pestañas se conservan. */
-    fun start() {
+    fun start(again: Boolean = false) {
+        if (started && !again) return
+        started = true
         tabs.clear()
         Prefs.tabs.forEach { tabs += Tab(it) }
         current = tabs.indexOfFirst { it.path == Prefs.startFolder }
@@ -81,7 +95,7 @@ object Browser {
     }
 
     fun forgetLists() {
-        lists.clear()
+        lists.keys.filter(Disks::isCloud).forEach(lists::remove)
         errors.clear()
         selection = null
         closeFilter()
@@ -95,11 +109,13 @@ object Browser {
 
     fun reload(folder: String = path, force: Boolean = true) {
         val age = lists[folder]?.let { System.currentTimeMillis() - it.first }
-        if (!Session.connected || !force && age != null && age < FRESH_MS || !loading.add(folder)) return
+        // Leer el dispositivo es inmediato, así que se hace siempre.
+        val fresh = !force && age != null && age < FRESH_MS && Disks.isCloud(folder)
+        if (fresh || Disks.isCloud(folder) && !Session.connected || !loading.add(folder)) return
         errors.remove(folder)
         changed()
         listers.execute {
-            val result = runCatching { OneDrive.list(folder) }
+            val result = runCatching { Disks.list(folder) }
             main.post {
                 loading.remove(folder)
                 result.onSuccess { lists[folder] = System.currentTimeMillis() to it }
@@ -155,7 +171,7 @@ object Browser {
         changed()
     }
 
-    fun up() { if (path.isNotEmpty()) go(Paths.parent(path)) }
+    fun up() { if (!Paths.isRoot(path)) go(Paths.parent(path)) }
 
     /** Tecla Atrás. Devuelve false si no queda nada que deshacer y la app puede cerrarse. */
     fun back(): Boolean {
@@ -239,7 +255,7 @@ object Browser {
         fun visit(folder: String) {
             listers.execute {
                 if (id != searchId) return@execute
-                val result = runCatching { OneDrive.list(folder) }
+                val result = runCatching { Disks.list(folder) }
                 val items = result.getOrDefault(emptyList()).filter { hidden || !it.name.startsWith(".") }
                 val folders = items.filter { it.isDir }
                 pending.addAndGet(folders.size)
@@ -308,22 +324,62 @@ object Browser {
 
     // ---------- operaciones ----------
 
-    private fun <T> work(label: String, block: () -> T, done: (T) -> Unit): Job {
-        val job = Job(label)
+    private fun <T> work(label: String, block: () -> T, done: (T) -> Unit) = watched(label, null, { block() }, done)
+
+    /** Con [context], la operación puede ser larga: se puede cancelar y sigue aunque se salga de la app. */
+    private fun <T> watched(label: String, context: Context?, block: (Watch) -> T, done: (T) -> Unit) {
+        val watch = Watch()
+        val job = Job(label, watch.takeIf { context != null })
         jobs += job
+        if (context != null) {
+            BusyService.start(context)
+            follow(job)
+        }
         changed()
         worker.execute {
-            val result = runCatching(block)
+            val result = runCatching { block(watch) }
             main.post {
                 jobs.remove(job)
-                result.onSuccess(done).onFailure { alert = "No se ha podido hacer" to Session.explain(it) }
+                if (jobs.none { it.watch != null }) BusyService.stop()
+                result.onSuccess(done).onFailure {
+                    if (it is Cancelled) snack = Snack("Cancelado", null) else alert = "No se ha podido hacer" to Session.explain(it)
+                }
                 changed()
             }
         }
-        return job
     }
 
     private class Done(val from: RemoteItem, val to: String)
+
+    // Estas funciones se llaman desde el hilo de trabajo.
+
+    /** En OneDrive, no deja tocar lo que tiene cambios sin subir, y hace que las copias de trabajo sigan al archivo. */
+    private fun guard(context: Context, path: String, to: String?, change: () -> Unit) {
+        if (Disks.isCloud(path)) {
+            Work.syncer(context).alter(Paths.raw(path), to?.takeIf(Disks::isCloud)?.let(Paths::raw), change)
+        } else {
+            change()
+        }
+    }
+
+    private fun copyOne(context: Context, path: String, isDir: Boolean, to: String, watch: Watch) {
+        if (Disks.isCloud(path)) Work.syncer(context).requireClean(Paths.raw(path))
+        Transfer.copy(Disks.of(path), Paths.raw(path), isDir, Disks.of(to), Paths.raw(to), watch)
+    }
+
+    private fun moveOne(context: Context, path: String, isDir: Boolean, to: String, watch: Watch) {
+        val from = Disks.of(path)
+        if (Paths.place(path) == Paths.place(to)) {
+            guard(context, path, to) { from.move(Paths.raw(path), isDir, Paths.raw(to)) }
+        } else {
+            // Entre sitios distintos se copia, se comprueba y solo entonces va el original a su papelera.
+            copyOne(context, path, isDir, to, watch)
+            removeOne(context, path, isDir)
+        }
+    }
+
+    private fun removeOne(context: Context, path: String, isDir: Boolean) =
+        guard(context, path, null) { Disks.of(path).remove(Paths.raw(path), isDir) }
 
     /** Copia o mueve lo seleccionado a [to]. Nunca sobrescribe. */
     fun paste(context: Context, to: String) {
@@ -339,7 +395,7 @@ object Browser {
             return changed()
         }
         finishDeletion(context)
-        work("Comprobando el destino…", { OneDrive.names(to) }) { taken ->
+        work("Comprobando el destino…", { Disks.names(to) }) { taken ->
             val same = items.filter { it.name.lowercase() in taken && Paths.parent(it.path) != to }
             fun run(skip: Boolean) = transfer(context, if (skip) items - same.toSet() else items, to, move)
             if (same.isEmpty()) run(false) else clash = Clash(same.map { it.name }, items.size, { run(false) }, { run(true) })
@@ -350,47 +406,46 @@ object Browser {
         if (items.isEmpty()) return
         val app = context.applicationContext
         selection = null
-        work("${if (move) "Moviendo" else "Copiando"} ${count(items.size)}…", {
-            val taken = OneDrive.names(to).toMutableSet()
+        watched("${if (move) "Moviendo" else "Copiando"} ${count(items.size)}", context, { watch ->
+            val taken = Disks.names(to).toMutableSet()
             val done = ArrayList<Done>()
             val problems = ArrayList<String>()
             for (item in items) {
+                if (watch.cancelled) break
                 if (move && Paths.parent(item.path) == to) continue
                 runCatching {
                     val target = Paths.join(to, Paths.free(item.name, item.isDir) { it.lowercase() in taken })
-                    Work.syncer(app).alter(item.path, if (move) target else null) {
-                        if (move) OneDrive.move(item.path, item.isDir, target) else OneDrive.duplicate(item, target)
-                    }
+                    if (move) moveOne(app, item.path, item.isDir, target, watch) else copyOne(app, item.path, item.isDir, target, watch)
                     taken += Paths.name(target).lowercase()
                     done += Done(item, target)
-                }.onFailure { problems += "${item.name}: ${Session.explain(it)}" }
+                }.onFailure { if (it !is Cancelled) problems += "${item.name}: ${Session.explain(it)}" }
             }
-            done to problems
-        }) { (done, problems) ->
+            Triple(done, problems, watch.cancelled)
+        }) { (done, problems, cancelled) ->
             if (move) done.forEach { followed(it.from.path, it.to) }
             refresh(items.map { Paths.parent(it.path) } + to)
+            val verb = if (move) "Movido" else "Copiado"
             if (done.isNotEmpty()) {
-                val verb = if (move) "Movido" else "Copiado"
-                snack = Snack("$verb a ${label(to)}: ${count(done.size)}") { undo(app, done, move) }
+                snack = Snack("${if (cancelled) "Cancelado. " else ""}$verb a ${Disks.label(to)}: ${count(done.size)}") { undo(app, done, move) }
+            } else if (cancelled) {
+                snack = Snack("Cancelado", null)
             }
             report(problems)
         }
     }
 
-    private fun undo(context: Context, done: List<Done>, move: Boolean): Unit = work("Deshaciendo…", {
+    private fun undo(context: Context, done: List<Done>, move: Boolean) = watched("Deshaciendo", context, { watch ->
         val undone = ArrayList<Done>()
         val problems = ArrayList<String>()
         for (d in done.asReversed()) {
             runCatching {
                 if (move) {
-                    if (d.from.name.lowercase() in OneDrive.names(Paths.parent(d.from.path)) &&
-                        !d.from.path.equals(d.to, true)
-                    ) {
+                    if (d.from.name.lowercase() in Disks.names(Paths.parent(d.from.path)) && !d.from.path.equals(d.to, true)) {
                         throw EngineException("Ya hay otro con ese nombre en su sitio")
                     }
-                    Work.syncer(context).alter(d.to, d.from.path) { OneDrive.move(d.to, d.from.isDir, d.from.path) }
+                    moveOne(context, d.to, d.from.isDir, d.from.path, watch)
                 } else {
-                    Work.syncer(context).alter(d.to) { OneDrive.remove(d.to, d.from.isDir) }
+                    removeOne(context, d.to, d.from.isDir)
                 }
                 undone += d
             }.onFailure { problems += "${Paths.name(d.to)}: ${Session.explain(it)}" }
@@ -401,7 +456,7 @@ object Browser {
         refresh(done.flatMap { listOf(Paths.parent(it.from.path), Paths.parent(it.to)) })
         if (undone.isNotEmpty()) snack = Snack("Deshecho", null)
         report(problems)
-    }.let { }
+    }
 
     fun rename(context: Context, item: RemoteItem, name: String) {
         if (name == item.name) return
@@ -411,10 +466,10 @@ object Browser {
         finishDeletion(context)
         selection = null
         work("Cambiando el nombre…", {
-            if (!name.equals(item.name, true) && name.lowercase() in OneDrive.names(folder)) {
+            if (!name.equals(item.name, true) && name.lowercase() in Disks.names(folder)) {
                 throw EngineException("Ya hay algo que se llama «$name»")
             }
-            Work.syncer(app).alter(item.path, target) { OneDrive.move(item.path, item.isDir, target) }
+            moveOne(app, item.path, item.isDir, target, Watch())
         }) {
             followed(item.path, target)
             refresh(listOf(folder))
@@ -422,20 +477,71 @@ object Browser {
         }
     }
 
+    /** Lee las carpetas de lo que se va a renombrar, para saber qué nombres están ocupados. */
+    fun prepareRename(items: List<RemoteItem>, ready: (Map<String, Set<String>>) -> Unit) = work("Leyendo la carpeta…", {
+        val mine = items.map { it.path.lowercase() }.toSet()
+        items.map { Paths.parent(it.path) }.toSet().associateWith { folder ->
+            Disks.names(folder).filter { Paths.join(folder, it).lowercase() !in mine }.toSet()
+        }
+    }, ready)
+
+    /** Cambia muchos nombres de una vez. Si uno falla, devuelve los demás a como estaban. */
+    fun renameMany(context: Context, lines: List<Rename.Line>) {
+        val app = context.applicationContext
+        val changes = lines.filter { it.name != it.item.name }
+        if (changes.isEmpty()) return
+        val steps = Rename.steps(changes) { "${LocalDisk.PART}${UUID.randomUUID().toString().take(8)}" }
+        finishDeletion(context)
+        selection = null
+        watched("Cambiando ${changes.size} nombres", context, { runSteps(app, steps, it) }) {
+            changes.forEach { followed(it.item.path, Paths.join(Paths.parent(it.item.path), it.name)) }
+            refresh(changes.map { Paths.parent(it.item.path) })
+            snack = Snack("Nombres cambiados: ${changes.size}") {
+                watched("Deshaciendo", app, { runSteps(app, steps.asReversed().map { (i, from, to) -> Triple(i, to, from) }, it) }) {
+                    changes.forEach { followed(Paths.join(Paths.parent(it.item.path), it.name), it.item.path) }
+                    refresh(changes.map { Paths.parent(it.item.path) })
+                    snack = Snack("Deshecho", null)
+                }
+            }
+        }
+    }
+
+    private fun runSteps(context: Context, steps: List<Triple<RemoteItem, String, String>>, watch: Watch) {
+        val done = ArrayList<Triple<RemoteItem, String, String>>()
+        try {
+            for (step in steps) {
+                watch.check()
+                moveOne(context, step.second, step.first.isDir, step.third, watch)
+                done += step
+            }
+        } catch (e: Exception) {
+            val stuck = done.asReversed().filter { (item, from, to) ->
+                runCatching { moveOne(context, to, item.isDir, from, Watch()) }.isFailure
+            }
+            if (stuck.isEmpty()) {
+                if (e is Cancelled) throw e
+                throw EngineException("${Session.explain(e)}\n\nNo se ha cambiado ningún nombre.")
+            }
+            throw EngineException("${Session.explain(e)}\n\nNo se han podido devolver a su nombre:\n" +
+                stuck.joinToString("\n") { "${Paths.name(it.third)} (era ${it.first.name})" })
+        }
+    }
+
     /** Crea una carpeta o un archivo vacío. [ready] recibe la ruta del archivo creado. */
     fun create(context: Context, name: String, isDir: Boolean, ready: (String) -> Unit) {
         val folder = path
         val target = Paths.join(folder, name)
-        val temp = File(context.cacheDir, "nuevo-${UUID.randomUUID()}")
+        val temp = File(context.cacheDir, "temporal-${UUID.randomUUID()}")
         finishDeletion(context)
         work("Creando «$name»…", {
-            if (name.lowercase() in OneDrive.names(folder)) throw EngineException("Ya hay algo que se llama «$name»")
+            val disk = Disks.of(folder)
+            if (name.lowercase() in Disks.names(folder)) throw EngineException("Ya hay algo que se llama «$name»")
             if (isDir) {
-                OneDrive.makeFolder(target)
+                disk.makeFolder(Paths.raw(target))
             } else {
                 try {
                     check(temp.createNewFile()) { "No hay espacio en el móvil" }
-                    OneDrive.upload(temp, target)
+                    disk.store(temp, Paths.raw(target), Watch())
                 } finally {
                     temp.delete()
                 }
@@ -444,6 +550,92 @@ object Browser {
             refresh(listOf(folder))
             if (isDir) snack = Snack("Carpeta «$name» creada", null) else ready(target)
         }
+    }
+
+    // ---------- comprimidos ----------
+
+    /** Comprime lo seleccionado en la carpeta actual. */
+    fun compress(context: Context, name: String, kind: Archives.Kind, password: String?) {
+        val items = selection?.items?.values?.toList() ?: return
+        if (items.map { it.name.lowercase() }.toSet().size < items.size) {
+            alert = "No se puede comprimir" to "Hay dos elementos con el mismo nombre en carpetas distintas."
+            return changed()
+        }
+        val app = context.applicationContext
+        val folder = path
+        finishDeletion(context)
+        selection = null
+        watched("Comprimiendo ${count(items.size)}", context, { watch ->
+            val temp = File(app.cacheDir, "temporal-${UUID.randomUUID()}")
+            try {
+                val sources = items.mapIndexed { i, item ->
+                    Disks.of(item.path).file(Paths.raw(item.path)) ?: File(temp, "$i/${item.name}").also { file ->
+                        Work.syncer(app).requireClean(Paths.raw(item.path))
+                        file.parentFile!!.mkdirs()
+                        Transfer.copy(Disks.of(item.path), Paths.raw(item.path), item.isDir, LocalDisk("temporal", "", file.parentFile!!), item.name, watch)
+                    }
+                }
+                val made = File(temp.apply { mkdirs() }, "hecho.${kind.extension}")
+                Archives.create(kind, sources, made, password, watch)
+                val taken = Disks.names(folder)
+                val target = Paths.join(folder, Paths.free("$name.${kind.extension}", false) { it.lowercase() in taken })
+                Transfer.store(made, Disks.of(folder), Paths.raw(target), watch)
+                target
+            } finally {
+                temp.deleteRecursively()
+            }
+        }) { target -> made(app, folder, target, false, "Creado") }
+    }
+
+    /** Extrae en la carpeta donde está. Si dentro hay más de un elemento, los pone en una carpeta. */
+    fun extract(context: Context, item: RemoteItem, password: String? = null) {
+        val app = context.applicationContext
+        val folder = Paths.parent(item.path)
+        finishDeletion(context)
+        selection = null
+        watched("Extrayendo «${item.name}»", context, { watch ->
+            val disk = Disks.of(folder)
+            val temp = File(app.cacheDir, "temporal-${UUID.randomUUID()}").apply { mkdirs() }
+            // En el dispositivo se extrae en la misma carpeta, para no copiarlo dos veces.
+            val out = disk.file(Paths.raw(folder))?.let { File(it, "${LocalDisk.PART}${UUID.randomUUID()}") } ?: File(temp, "salida")
+            try {
+                val archive = disk.file(Paths.raw(item.path)) ?: File(temp, item.name).also {
+                    Work.syncer(app).requireClean(Paths.raw(item.path))
+                    disk.fetch(Paths.raw(item.path), it, watch)
+                }
+                try {
+                    if (Paths.extension(item.name) == "rar") Engine.extractRar(archive, out, password, watch)
+                    else Archives.extract(archive, out, password, watch)
+                } catch (e: BadPassword) {
+                    return@watched null
+                }
+                val inside = out.listFiles().orEmpty()
+                if (inside.isEmpty()) throw EngineException("No hay nada que extraer")
+                val single = inside.singleOrNull()
+                val whole = single ?: out
+                val name = single?.name ?: item.name.substringBeforeLast('.')
+                val taken = Disks.names(folder)
+                val target = Paths.join(folder, Paths.free(name, whole.isDirectory) { it.lowercase() in taken })
+                val place = disk.file(Paths.raw(target))
+                if (place == null) {
+                    Transfer.store(whole, disk, Paths.raw(target), watch)
+                } else if (!whole.renameTo(place)) {
+                    throw EngineException("No se ha podido crear «${place.name}»")
+                }
+                target to (place?.isDirectory ?: whole.isDirectory)
+            } finally {
+                out.deleteRecursively()
+                temp.deleteRecursively()
+            }
+        }) { result ->
+            if (result == null) locked = Locked(item, password != null) else made(app, folder, result.first, result.second, "Extraído en")
+        }
+    }
+
+    private fun made(context: Context, folder: String, target: String, isDir: Boolean, verb: String) {
+        refresh(listOf(folder))
+        val item = RemoteItem(Paths.name(target), target, isDir, 0, "")
+        snack = Snack("$verb «${item.name}»") { undo(context, listOf(Done(item, target)), false) }
     }
 
     /** Quita de la vista y espera unos segundos antes de borrar de verdad. */
@@ -480,7 +672,7 @@ object Browser {
             val gone = ArrayList<RemoteItem>()
             val problems = ArrayList<String>()
             for (item in items) {
-                runCatching { Work.syncer(context).alter(item.path) { OneDrive.remove(item.path, item.isDir) } }
+                runCatching { removeOne(context, item.path, item.isDir) }
                     .onSuccess { gone += item }
                     .onFailure { problems += "${item.name}: ${Session.explain(it)}" }
             }
@@ -496,30 +688,32 @@ object Browser {
         }
     }
 
-    /** Descarga la copia de trabajo y la entrega lista para abrirse. */
+    /** Descarga la copia de trabajo de un archivo de OneDrive y la entrega lista para abrirse. */
     fun open(context: Context, target: String, ready: (WorkItem) -> Unit) {
         val app = context.applicationContext
-        val name = Paths.name(target)
-        follow(work("Abriendo «$name»…", { Work.syncer(app).open(target) }, ready))
+        watched("Abriendo «${Paths.name(target)}»", context, { Work.syncer(app).open(Paths.raw(target)) }, ready)
     }
 
-    /** Copia los archivos seleccionados para el menú Compartir. */
-    fun share(context: Context, ready: (List<File>) -> Unit) {
+    /** Prepara los archivos seleccionados para el menú Compartir. */
+    fun share(context: Context, ready: (List<Pair<String, android.net.Uri>>) -> Unit) {
         val items = selection?.items?.values?.toList() ?: return
         val app = context.applicationContext
         val folder = File(app.cacheDir, "${WorkProvider.SHARE}/${UUID.randomUUID()}")
-        val job = work("Preparando ${count(items.size)}…", {
+        fun result(files: Map<String, File>) = items.map { item ->
+            item.name to (files[item.path]?.let(WorkProvider::share) ?: WorkProvider.disk(item.path))
+        }
+        if (items.none { Disks.isCloud(it.path) }) return ready(result(emptyMap()))
+        watched("Preparando ${count(items.size)}", context, { watch ->
             val account = OneDrive.account()
-            items.mapIndexed { i, item ->
+            result(items.filter { Disks.isCloud(it.path) }.mapIndexed { i, item ->
                 val file = File(folder, "$i/${item.name}")
                 file.parentFile!!.mkdirs()
                 // Si hay cambios sin subir, se comparte lo que la persona acaba de escribir.
-                val local = Work.store(app).find(account, item.path)?.takeIf { Work.syncer(app).isDirty(it) }
-                if (local != null) Work.store(app).content(local.id).copyTo(file) else OneDrive.download(item.path, file)
-                file
-            }
+                val local = Work.store(app).find(account, Paths.raw(item.path))?.takeIf { Work.syncer(app).isDirty(it) }
+                if (local != null) Work.store(app).content(local.id).copyTo(file) else CloudDisk.fetch(Paths.raw(item.path), file, watch)
+                item.path to file
+            }.toMap())
         }, ready)
-        follow(job)
     }
 
     /** Enseña cuánto lleva una descarga larga. */
@@ -529,9 +723,10 @@ object Browser {
             val running = java.util.concurrent.atomic.AtomicBoolean(true)
             while (running.get()) {
                 Thread.sleep(600)
-                val bytes = runCatching { OneDrive.transferred() }.getOrDefault(0)
+                val moving = runCatching { OneDrive.transferred() }.getOrDefault(0)
+                val bytes = (job.watch?.bytes ?: 0) + moving + if (label.startsWith("Extray")) Engine.rarProgress() else 0
                 main.post {
-                    val text = if (bytes > 1_000_000) "$label ${bytes / 1_000_000} MB" else label
+                    val text = if (job.watch?.cancelled == true) "Cancelando…" else if (bytes > 1_000_000) "$label: ${bytes / 1_000_000} MB" else label
                     if (job !in jobs) {
                         running.set(false)
                     } else if (job.text != text) {
@@ -566,7 +761,6 @@ object Browser {
     }
 
     fun count(n: Int) = if (n == 1) "1 elemento" else "$n elementos"
-    fun label(path: String) = Paths.name(path).ifEmpty { "OneDrive" }
 
     private const val FRESH_MS = 15_000L
     private const val UNDO_MS = 6_000L

@@ -298,5 +298,6 @@ fun main() {
             if (last != "inicio") check(String(r.files[item.remotePath]!!) == last || String(r.files[P]!!) == foreign) { "semilla $seed: perdido" }
         }
     }
+    filesTests()
     println("$passed pruebas superadas")
 }

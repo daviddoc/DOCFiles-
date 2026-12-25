@@ -1,0 +1,124 @@
+// Pruebas del almacenamiento, la papelera, los traspasos, los comprimidos y el renombrado. Ver README.
+import es.doc.docfilesplus.*
+import java.io.File
+import java.io.IOException
+import java.time.LocalDateTime
+import kotlin.random.Random
+
+/** Una nube en memoria que puede fallar en cualquier paso. */
+class Cloud : Disk {
+    override val id = "onedrive"
+    override val label = "OneDrive"
+    val files = sortedMapOf<String, ByteArray>()
+    val folders = sortedSetOf("")
+    var left = Int.MAX_VALUE
+    private fun tick() { if (left-- == 0) throw IOException("sin red") }
+    override fun list(path: String): List<RemoteItem> {
+        tick(); check(path in folders)
+        fun direct(p: String) = p.isNotEmpty() && Paths.parent(p) == path
+        return folders.filter(::direct).map { RemoteItem(Paths.name(it), "onedrive:$it", true, -1, "") } +
+            files.filterKeys(::direct).map { RemoteItem(Paths.name(it.key), "onedrive:${it.key}", false, it.value.size.toLong(), "") }
+    }
+    override fun makeFolder(path: String) { tick(); folders += path }
+    override fun duplicate(path: String, isDir: Boolean, to: String, watch: Watch) = error("no se usa")
+    override fun move(path: String, isDir: Boolean, to: String) = error("no se usa")
+    override fun remove(path: String, isDir: Boolean) { files.keys.removeIf { Paths.inside(it, path) }; folders.removeIf { it.isNotEmpty() && Paths.inside(it, path) } }
+    override fun fetch(path: String, to: File, watch: Watch) { tick(); check(!to.exists()); to.parentFile.mkdirs(); to.writeBytes(files[path]!!) }
+    override fun store(from: File, to: String, watch: Watch) { tick(); check(to !in files); files[to] = from.readBytes() }
+}
+
+fun File.tree() = walk().filter { it != this }.map { it.relativeTo(this).path + if (it.isDirectory) "/" else "=" + it.readBytes().contentHashCode() }.toSortedSet()
+fun fails(body: () -> Unit) = runCatching(body).exceptionOrNull()
+
+fun filesTests() {
+    fun sample(d: File): File = File(d, "año ñ").apply {
+        File(this, "vacía").mkdirs(); File(this, "sub/más").mkdirs()
+        File(this, "a.txt").writeText("hola €"); File(this, "sub/vacío.txt").writeText("")
+        File(this, "sub/más/azar.bin").writeBytes(Random(1).nextBytes(700_000)); File(this, "sub/a.txt").writeText("x".repeat(300_000))
+        File(this, "a.txt").setLastModified(1_600_000_000_000)
+    }
+    test("rutas con el sitio delante") {
+        check(Paths.parent("movil:a") == "movil:" && Paths.parent("movil:a/b") == "movil:a" && Paths.name("movil:a") == "a" && Paths.name("movil:") == "")
+        check(Paths.join("movil:", "a") == "movil:a" && Paths.join("movil:a", "b") == "movil:a/b" && Paths.join("", "a") == "a")
+        check(Paths.inside("movil:a/b", "movil:") && !Paths.inside("onedrive:a", "movil:") && Paths.inside("a", "") && Paths.raw("movil:a/b") == "a/b")
+        check(Paths.moved("movil:a/b", "movil:a", "onedrive:z") == "onedrive:z/b")
+    }
+    test("disco: copiar, mover, papelera y recuperar") { d ->
+        val disk = LocalDisk("movil", "Móvil", d); val s = sample(d); val before = s.tree()
+        disk.duplicate("año ñ", true, "copia", Watch()); check(File(d, "copia").tree() == before)
+        check(File(d, "copia/a.txt").lastModified() == 1_600_000_000_000)
+        disk.move("copia", true, "otra/copia"); check(File(d, "otra/copia").tree() == before)
+        check(fails { disk.move("otra/copia", true, "año ñ") } is IOException && s.tree() == before)
+        disk.remove("otra/copia", true); check(!File(d, "otra/copia").exists() && disk.list("").none { it.name.startsWith(".") })
+        File(d, "otra/copia").mkdirs(); val e = disk.trash.latest("otra/copia")!!
+        check(disk.trash.restore(e) == "otra/copia (2)" && File(d, "otra/copia (2)").tree() == before && disk.trash.list().isEmpty())
+        disk.remove("año ñ/a.txt", false); disk.trash.cleanUp(0); check(disk.trash.list().size == 1)
+        disk.trash.cleanUp(Long.MAX_VALUE); check(disk.trash.list().isEmpty())
+        check(fails { disk.list("no existe") } is IOException && fails { disk.file("../x") } is IOException)
+    }
+    test("traspasos: de ida y vuelta queda igual") { d ->
+        val disk = LocalDisk("movil", "", File(d, "m").apply { mkdirs() }); val cloud = Cloud(); val before = sample(disk.root).tree()
+        Transfer.copy(disk, "año ñ", true, cloud, "Trabajo", Watch()); Transfer.copy(cloud, "Trabajo", true, disk, "vuelta", Watch())
+        check(File(disk.root, "vuelta").tree() == before)
+    }
+    test("traspasos: un corte en cualquier paso no deja restos ni toca el origen") { d ->
+        for (up in listOf(true, false)) for (at in 0..40) {
+            val disk = LocalDisk("movil", "", File(d, "$up$at").apply { mkdirs() }); val cloud = Cloud(); val before = sample(disk.root).tree()
+            if (up) cloud.left = at else { Transfer.copy(disk, "año ñ", true, cloud, "T", Watch()); cloud.left = at }
+            val failed = fails { if (up) Transfer.copy(disk, "año ñ", true, cloud, "T", Watch()) else Transfer.copy(cloud, "T", true, disk, "v", Watch()) } != null
+            check(File(disk.root, "año ñ").tree() == before)
+            if (failed && up) check(cloud.files.isEmpty() && cloud.folders.size == 1) { "restos en $at" }
+            if (failed && !up) check(!File(disk.root, "v").exists()) { "restos en $at" }
+            if (!failed) break; check(at < 40)
+        }
+        val disk = LocalDisk("movil", "", d); val w = Watch().apply { cancel() }; File(d, "z").writeText("z")
+        check(fails { disk.duplicate("z", false, "y", w) } is Cancelled && !File(d, "y").exists() && disk.list("").none { it.name.startsWith(LocalDisk.PART) })
+    }
+    for (kind in Archives.Kind.entries) for (password in listOf(null, "cl@ve ñ")) test("${kind.extension} con contraseña=${password != null}") { d ->
+        val s = sample(d); val one = File(d, "suelto.md").apply { writeText("uno") }; val z = File(d, "x.${kind.extension}")
+        Archives.create(kind, listOf(s, one), z, password, Watch())
+        val out = File(d, "out"); Archives.extract(z, out, password, Watch())
+        check(File(out, "año ñ").tree() == s.tree() && File(out, "suelto.md").readText() == "uno")
+        check(File(out, "año ñ/a.txt").lastModified() / 2000 == 800_000_000L)
+        if (password != null) {
+            check(fails { Archives.extract(z, File(d, "o2"), null, Watch()) } is BadPassword) { "sin contraseña" }
+            check(fails { Archives.extract(z, File(d, "o3"), "mala", Watch()) } is BadPassword) { "contraseña mala" }
+            check(!String(z.readBytes(), Charsets.ISO_8859_1).contains("hola"))
+        }
+        val w = Watch().apply { cancel() }; val c = File(d, "c.${kind.extension}")
+        check(fails { Archives.create(kind, listOf(s), c, null, w) } is Cancelled && !c.exists())
+        z.writeBytes(z.readBytes().copyOf(z.length().toInt() / 2)); check(fails { Archives.extract(z, File(d, "o4"), password, Watch()) } is IOException)
+    }
+    test("un comprimido no puede escribir fuera de su carpeta") { d ->
+        for (n in listOf("../mal.txt", "a/../../mal.txt", "/etc/mal", "..\\mal")) {
+            val z = File(d, "m.zip"); java.util.zip.ZipOutputStream(z.outputStream()).use { it.putNextEntry(java.util.zip.ZipEntry(n)); it.write(1); it.closeEntry() }
+            check(fails { Archives.extract(z, File(d, "in/x"), null, Watch()) } is IOException) { n }
+        }
+        check(d.walk().none { it.name.contains("mal") }); check(Archives.inside(d, "a:b/c?.txt").path.endsWith("a_b/c_.txt"))
+    }
+    test("renombrado masivo") {
+        val now = LocalDateTime.of(2026, 12, 25, 10, 0)
+        fun items(vararg n: String) = n.map { RemoteItem(it, "movil:F/$it", false, 1, "2026-01-02T12:00:00Z") }
+        fun names(r: Rename.Rule, vararg n: String) = Rename.plan(items(*n), r, { emptySet() }, now).map { it.name }
+        check(names(Rename.Rule(find = "img_", replace = "Foto $1 "), "IMG_1.JPG") == listOf("Foto \$1 1.JPG"))
+        check(names(Rename.Rule(find = "(\\d+)-(\\d+)", replace = "$2-$1", regex = true), "12-34 a.txt") == listOf("34-12 a.txt"))
+        check(names(Rename.Rule(template = "{carpeta} {n:03} {modificado} {fecha}", start = 9), "a.txt", "b") == listOf("F 009 2026-01-02 2026-12-25.txt", "F 010 2026-01-02 2026-12-25"))
+        check(names(Rename.Rule(case = Rename.Case.SENTENCE, extensionLower = true), "ÁRBOL GRANDE.PDF") == listOf("Árbol grande.pdf"))
+        check(Rename.plan(items("a.txt"), Rename.Rule(find = "(", regex = true), { emptySet() }).single().problem != null)
+        check(Rename.plan(items("a.txt", "b.txt"), Rename.Rule(template = "x"), { emptySet() }).all { it.problem == "Se repite" })
+        check(Rename.plan(items("a.txt"), Rename.Rule(template = "X"), { setOf("x.txt") }).single().problem == "Ya existe")
+        check(Rename.plan(items("a.txt"), Rename.Rule(template = "a/b"), { emptySet() }).single().problem != null)
+    }
+    test("renombrado masivo: cadenas e intercambios sin pisar nada") {
+        val rnd = Random(7)
+        repeat(300) {
+            val names = (1..6).map { "$it.txt" }; val target = names.shuffled(rnd).toMutableList().also { l -> if (rnd.nextBoolean()) l[0] = "nuevo.txt" }.distinct()
+            val pairs = names.zip(target); val disk = names.associateWith { it }.toMutableMap(); var t = 0
+            val lines = pairs.map { (a, b) -> Rename.Line(RemoteItem(a, "movil:$a", false, 1, ""), b, null) }
+            val untouched = names - pairs.map { it.first }.toSet()
+            if (untouched.any { it in target }) return@repeat
+            for ((_, from, to) in Rename.steps(lines) { "tmp${t++}" }) { check(Paths.name(to) !in disk) { "pisa $to" }; disk[Paths.name(to)] = disk.remove(Paths.name(from))!! }
+            pairs.forEach { (a, b) -> check(disk[b] == a) }
+        }
+    }
+}

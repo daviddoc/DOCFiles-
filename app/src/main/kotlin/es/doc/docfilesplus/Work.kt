@@ -116,20 +116,28 @@ object Work {
      */
     fun openEditor(activity: Activity, item: WorkItem, choose: Boolean) {
         val editable = canEdit(item.remotePath)
+        if (editable) WatchService.start(activity)
         val uri = Uri.Builder().scheme("content").authority(WorkProvider.AUTHORITY)
             .appendPath(item.id).appendPath(item.name).build()
+        launch(activity, uri, item.name, editable, choose)
+    }
+
+    /** Abre un archivo del dispositivo. Lo que guarde el editor va directo a él. */
+    fun openLocal(activity: Activity, path: String, choose: Boolean) =
+        launch(activity, WorkProvider.disk(path), Paths.name(path), true, choose)
+
+    private fun launch(activity: Activity, uri: Uri, name: String, editable: Boolean, choose: Boolean) {
         var flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
         if (editable) {
             flags = flags or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
         }
         val view = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mimeType(item.name))
-            clipData = ClipData.newRawUri(item.name, uri)
+            setDataAndType(uri, mimeType(name))
+            clipData = ClipData.newRawUri(name, uri)
             addFlags(flags)
         }
-        if (editable) WatchService.start(activity)
 
-        val ext = Paths.extension(item.name)
+        val ext = Paths.extension(name)
         val known = Prefs.editors[ext]?.let(ComponentName::unflattenFromString)
         if (known != null && !choose) {
             try {
@@ -149,7 +157,7 @@ object Work {
             PendingIntent.FLAG_UPDATE_CURRENT or mutable,
         )
         activity.startActivity(
-            Intent.createChooser(view, "Abrir ${item.name} con", chosen.intentSender).addFlags(flags),
+            Intent.createChooser(view, "Abrir $name con", chosen.intentSender).addFlags(flags),
         )
     }
 }

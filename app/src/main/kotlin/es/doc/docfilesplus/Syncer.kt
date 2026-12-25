@@ -286,6 +286,9 @@ class Syncer(
         WorkStore.replace(temp, store.base(item.id))
     }
 
+    /** Falla si dentro de [path] hay algo que aún no está en OneDrive. */
+    fun requireClean(path: String): Unit = alter(path) {}
+
     /**
      * Ejecuta [change] sobre un archivo o carpeta remotos, sin que coincida con una subida.
      * No deja hacerlo si dentro hay cambios sin subir. Si [to] no es null, las copias de
