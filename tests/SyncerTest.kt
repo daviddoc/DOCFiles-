@@ -101,6 +101,34 @@ fun main() {
         check(String(r.files[copy]!!) == "de la tableta")
         check(Regex("DOCFiles-pruebas/notas \\(conflicto [0-9. -]+, Tab S6 Lite\\)\\.md").matches(copy)) { copy }
     }
+    test("servidor de red: sin huellas, junto a OneDrive") { d ->
+        val cloud = FakeRemote().apply { files[P] = "nube".toByteArray() }
+        // Como un SMB: la huella sale de leer el archivo entero.
+        val inner = FakeRemote().apply { files[P] = "red".toByteArray(); user = "red-1" }
+        val net = object : Remote by inner {
+            override val label get() = "NAS"
+            override val slowHash get() = true
+            override fun hash(file: File) = Syncer.sha256(file)
+            override fun stat(path: String) = inner.stat(path)?.let { RemoteState(sha(inner.files[path]!!), it.size) }
+            fun sha(b: ByteArray) = File(d, "x").let { it.writeBytes(b); Syncer.sha256(it) }
+        }
+        var gone = false
+        val s = WorkStore(File(d, "w")); val y = Syncer(s, cloud, 0, others = { if (gone) throw IOException("ya no existe") else if (it == "red-1") net else null })
+        val a = y.open(P); val b = y.open(P, net)
+        check(a.id != b.id && s.content(a.id).readText() == "nube" && s.content(b.id).readText() == "red" && y.open(P, net).id == b.id)
+        s.content(b.id).writeText("red 2"); s.content(a.id).writeText("nube 2")
+        check(runCatching { y.requireClean(P, net) }.isFailure)
+        check(y.syncAll() == 0 && String(inner.files[P]!!) == "red 2" && String(cloud.files[P]!!) == "nube 2")
+        check(y.open(P, net).id == b.id) { "lo que se acaba de subir no es una versión nueva" }
+        inner.files[P] = "del pc".toByteArray(); s.content(b.id).writeText("red 3"); check(y.syncAll() == 0)
+        check(String(inner.files[P]!!) == "del pc" && inner.files.size == 2 && cloud.files.size == 1)
+        y.alter("DOCFiles-pruebas", "Otra", net) {}
+        check(s.get(a.id)!!.remotePath == P && s.get(b.id)!!.remotePath.startsWith("Otra/"))
+        // Un servidor quitado no debe impedir que lo demás se suba.
+        s.content(a.id).writeText("nube 3"); s.content(b.id).writeText("red 4"); gone = true
+        val left = y.syncAll()
+        check(left >= 1 && s.content(b.id).readText() == "red 4" && s.get(b.id)!!.state == SyncState.ERROR)
+    }
     test("original borrado en OneDrive") { d ->
         val r = FakeRemote().apply { files[P] = "uno".toByteArray() }
         val s = WorkStore(d); val y = Syncer(s, r, 0)

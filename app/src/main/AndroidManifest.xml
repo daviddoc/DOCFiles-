@@ -57,6 +57,13 @@
             android:label="Aplicaciones" />
 
         <activity
+            android:name=".ServerActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:label="Conexión"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".TrashActivity"
             android:exported="false"
             android:label="Papelera del dispositivo" />

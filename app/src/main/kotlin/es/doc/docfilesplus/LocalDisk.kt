@@ -233,12 +233,19 @@ class LocalTrash(private val root: File) {
 
 /** Copias entre sitios distintos. */
 object Transfer {
+    /** Carpeta de paso para copiar entre dos sitios que no están en el dispositivo. */
+    @Volatile var temp: File? = null
+
     /** Copia un archivo o una carpeta. Si algo falla, quita lo que había creado en el destino. */
-    fun copy(from: Disk, path: String, isDir: Boolean, to: Disk, target: String, watch: Watch) {
+    fun copy(
+        from: Disk, path: String, isDir: Boolean, to: Disk, target: String, watch: Watch,
+        /** Recibe cada archivo de origen que ya está copiado y comprobado. */
+        copied: (String) -> Unit = {},
+    ) {
         if (from === to) return from.duplicate(path, isDir, target, watch)
         var created = false
         try {
-            walk(from, path, isDir, to, target, watch) { created = true }
+            walk(from, path, isDir, to, target, watch, copied) { created = true }
         } catch (e: Throwable) {
             if (created) runCatching { to.remove(target, isDir) }
             throw e
@@ -246,14 +253,14 @@ object Transfer {
     }
 
     private fun walk(
-        from: Disk, path: String, isDir: Boolean, to: Disk, target: String, watch: Watch, created: () -> Unit,
+        from: Disk, path: String, isDir: Boolean, to: Disk, target: String, watch: Watch, copied: (String) -> Unit, created: () -> Unit,
     ) {
         watch.check()
         if (isDir) {
             to.makeFolder(target)
             created()
             for (item in from.list(path)) {
-                walk(from, Paths.raw(item.path), item.isDir, to, Paths.join(target, item.name), watch) {}
+                walk(from, Paths.raw(item.path), item.isDir, to, Paths.join(target, item.name), watch, copied) {}
             }
             return
         }
@@ -262,8 +269,17 @@ object Transfer {
         when {
             source != null -> to.store(source, target, watch)
             destination != null -> from.fetch(path, destination, watch)
-            else -> throw IOException("No se puede copiar entre esos dos sitios")
+            else -> {
+                val step = File(temp ?: throw IOException("Falta la carpeta de paso"), "temporal-${UUID.randomUUID()}")
+                try {
+                    from.fetch(path, step, watch)
+                    to.store(step, target, watch)
+                } finally {
+                    step.delete()
+                }
+            }
         }
+        copied(path)
         created()
     }
 

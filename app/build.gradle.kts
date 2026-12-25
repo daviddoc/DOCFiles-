@@ -14,7 +14,7 @@ android {
         // Sube en cada compilación para que Android la acepte como actualización.
         val build = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
         versionCode = build
-        versionName = "1.1.$build"
+        versionName = "1.2.$build"
         ndk { abiFilters += System.getenv("ABI") ?: "arm64-v8a" }
     }
     signingConfigs {

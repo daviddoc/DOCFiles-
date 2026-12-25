@@ -44,7 +44,7 @@ object Browser {
     private val loading = HashSet<String>()
     private val errors = HashMap<String, String>()
 
-    /** Borrados que aún se pueden deshacer: no se ven, pero siguen en OneDrive. */
+    /** Borrados que aún se pueden deshacer: no se ven, pero siguen en su sitio. */
     private val leaving = HashSet<String>()
     private var deletion: Runnable? = null
 
@@ -111,8 +111,8 @@ object Browser {
     fun reload(folder: String = path, force: Boolean = true) {
         val age = lists[folder]?.let { System.currentTimeMillis() - it.first }
         // Leer el dispositivo es inmediato, así que se hace siempre.
-        val fresh = !force && age != null && age < FRESH_MS && Disks.isCloud(folder)
-        if (fresh || Disks.isCloud(folder) && !Session.connected || !loading.add(folder)) return
+        val fresh = !force && age != null && age < FRESH_MS && Disks.isRemote(folder)
+        if (fresh || Disks.isCloud(folder) && !Session.connected || Disks.isNet(folder) && !Session.started || !loading.add(folder)) return
         errors.remove(folder)
         changed()
         listers.execute {
@@ -354,18 +354,24 @@ object Browser {
 
     // Estas funciones se llaman desde el hilo de trabajo.
 
-    /** En OneDrive, no deja tocar lo que tiene cambios sin subir, y hace que las copias de trabajo sigan al archivo. */
+    /** Fuera del dispositivo, no deja tocar lo que tiene cambios sin subir, y hace que las copias de trabajo sigan al archivo. */
     private fun guard(context: Context, path: String, to: String?, change: () -> Unit) {
-        if (Disks.isCloud(path)) {
-            Work.syncer(context).alter(Paths.raw(path), to?.takeIf(Disks::isCloud)?.let(Paths::raw), change)
+        if (Disks.isRemote(path)) {
+            Work.alter(context, path, to?.takeIf { Paths.place(it) == Paths.place(path) }, change)
         } else {
             change()
         }
     }
 
-    private fun copyOne(context: Context, path: String, isDir: Boolean, to: String, watch: Watch) {
-        if (Disks.isCloud(path)) Work.syncer(context).requireClean(Paths.raw(path))
-        Transfer.copy(Disks.of(path), Paths.raw(path), isDir, Disks.of(to), Paths.raw(to), watch)
+    private fun clean(context: Context, path: String) {
+        if (Disks.isRemote(path)) Work.requireClean(context, path)
+    }
+
+    private fun copyOne(context: Context, path: String, isDir: Boolean, to: String, watch: Watch, copied: (String) -> Unit = {}) {
+        clean(context, path)
+        val from = Disks.of(path)
+        val target = if (Paths.place(path) == Paths.place(to)) from else Disks.of(to)
+        Transfer.copy(from, Paths.raw(path), isDir, target, Paths.raw(to), watch, copied)
     }
 
     private fun moveOne(context: Context, path: String, isDir: Boolean, to: String, watch: Watch) {
@@ -374,8 +380,11 @@ object Browser {
             guard(context, path, to) { from.move(Paths.raw(path), isDir, Paths.raw(to)) }
         } else {
             // Entre sitios distintos se copia, se comprueba y solo entonces va el original a su papelera.
-            copyOne(context, path, isDir, to, watch)
-            removeOne(context, path, isDir)
+            val copied = ArrayList<String>()
+            copyOne(context, path, isDir, to, watch) { copied += it }
+            // En SMB y FTP no hay papelera: se borra solo lo copiado, por si ha llegado algo entretanto.
+            if (from is NetDisk) guard(context, path, null) { from.drive.removeCopied(Paths.raw(path), isDir, copied) }
+            else removeOne(context, path, isDir)
         }
     }
 
@@ -571,7 +580,7 @@ object Browser {
             try {
                 val sources = items.mapIndexed { i, item ->
                     Disks.of(item.path).file(Paths.raw(item.path)) ?: File(temp, "$i/${item.name}").also { file ->
-                        Work.syncer(app).requireClean(Paths.raw(item.path))
+                        clean(app, item.path)
                         file.parentFile!!.mkdirs()
                         Transfer.copy(Disks.of(item.path), Paths.raw(item.path), item.isDir, LocalDisk("temporal", "", file.parentFile!!), item.name, watch)
                     }
@@ -601,7 +610,7 @@ object Browser {
             val out = disk.file(Paths.raw(folder))?.let { File(it, "${LocalDisk.PART}${UUID.randomUUID()}") } ?: File(temp, "salida")
             try {
                 val archive = disk.file(Paths.raw(item.path)) ?: File(temp, item.name).also {
-                    Work.syncer(app).requireClean(Paths.raw(item.path))
+                    clean(app, item.path)
                     disk.fetch(Paths.raw(item.path), it, watch)
                 }
                 try {
@@ -645,6 +654,8 @@ object Browser {
         val app = context.applicationContext
         finishDeletion(app)
         selection = null
+        // En SMB y FTP no hay papelera: la pantalla ya ha preguntado.
+        if (items.any { Disks.isNet(it.path) }) return deleteNow(app, items)
         leaving += items.map { it.path }
         val task = Runnable { deleteNow(app, items) }
         deletion = task
@@ -689,10 +700,10 @@ object Browser {
         }
     }
 
-    /** Descarga la copia de trabajo de un archivo de OneDrive y la entrega lista para abrirse. */
+    /** Descarga la copia de trabajo de un archivo que no está en el dispositivo y la entrega lista para abrirse. */
     fun open(context: Context, target: String, ready: (WorkItem) -> Unit) {
         val app = context.applicationContext
-        watched("Abriendo «${Paths.name(target)}»", context, { Work.syncer(app).open(Paths.raw(target)) }, ready)
+        watched("Abriendo «${Paths.name(target)}»", context, { Work.open(app, target) }, ready)
     }
 
     /** Prepara los archivos seleccionados para el menú Compartir. */
@@ -703,15 +714,14 @@ object Browser {
         fun result(files: Map<String, File>) = items.map { item ->
             item.name to (files[item.path]?.let(WorkProvider::share) ?: WorkProvider.disk(item.path))
         }
-        if (items.none { Disks.isCloud(it.path) }) return ready(result(emptyMap()))
+        if (items.none { Disks.isRemote(it.path) }) return ready(result(emptyMap()))
         watched("Preparando ${count(items.size)}", context, { watch ->
-            val account = OneDrive.account()
-            result(items.filter { Disks.isCloud(it.path) }.mapIndexed { i, item ->
+            result(items.filter { Disks.isRemote(it.path) }.mapIndexed { i, item ->
                 val file = File(folder, "$i/${item.name}")
                 file.parentFile!!.mkdirs()
                 // Si hay cambios sin subir, se comparte lo que la persona acaba de escribir.
-                val local = Work.store(app).find(account, Paths.raw(item.path))?.takeIf { Work.syncer(app).isDirty(it) }
-                if (local != null) Work.store(app).content(local.id).copyTo(file) else CloudDisk.fetch(Paths.raw(item.path), file, watch)
+                val local = Work.unsent(app, item.path)
+                if (local != null) Work.store(app).content(local.id).copyTo(file) else Disks.of(item.path).fetch(Paths.raw(item.path), file, watch)
                 item.path to file
             }.toMap())
         }, ready)
@@ -724,7 +734,7 @@ object Browser {
             val running = java.util.concurrent.atomic.AtomicBoolean(true)
             while (running.get()) {
                 Thread.sleep(600)
-                val moving = runCatching { OneDrive.transferred() }.getOrDefault(0)
+                val moving = runCatching { Rclone.transferred() }.getOrDefault(0)
                 val bytes = (job.watch?.bytes ?: 0) + moving + if (label.startsWith("Extray")) Engine.rarProgress() else 0
                 main.post {
                     val text = if (job.watch?.cancelled == true) "Cancelando…" else if (bytes > 1_000_000) "$label: ${bytes / 1_000_000} MB" else label
@@ -747,6 +757,21 @@ object Browser {
         }
         keepTabs()
         lists.keys.filter { Paths.inside(it, from) }.forEach(lists::remove)
+    }
+
+    /** Tras quitar una conexión, sus pestañas vuelven a la carpeta de inicio. */
+    fun forgetPlace(id: String) {
+        Prefs.removed("$id:")
+        if (Paths.place(Prefs.startFolder) == id) Prefs.setStart("${Disks.CLOUD}:")
+        lists.keys.filter { Paths.place(it) == id }.forEach(lists::remove)
+        if (selection?.origin?.let(Paths::place) == id) selection = null
+        for (t in tabs) {
+            t.back.removeAll { Paths.place(it) == id }
+            if (Paths.place(t.path) == id) t.path = Prefs.startFolder
+        }
+        keepTabs()
+        reload()
+        changed()
     }
 
     private fun refresh(folders: List<String>) {

@@ -14,7 +14,7 @@ data class RemoteItem(
  * sitio delante, «onedrive:». Los dos puntos no pueden formar parte de un nombre.
  */
 object Paths {
-    fun name(path: String) = path.substringAfterLast('/').substringAfterLast(':')
+    fun name(path: String) = if ('/' in path) path.substringAfterLast('/') else path.substringAfter(':')
     fun parent(path: String) = if ('/' in path) path.substringBeforeLast('/') else path.substring(0, path.indexOf(':') + 1)
     fun join(folder: String, name: String) = if (isRoot(folder)) folder + name else "$folder/$name"
     fun isRoot(path: String) = path.isEmpty() || path.endsWith(':')

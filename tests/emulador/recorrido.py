@@ -120,6 +120,9 @@ read = lambda p: sh(f"cat '{BASE}/{p}'")
 
 apk = sys.argv[1]
 print(adb("install", "-r", apk))
+adb("root")
+time.sleep(4)
+adb("wait-for-device")
 adb("logcat", "-c")
 # El lanzador del emulador a veces se bloquea y su aviso taparía la app. Los nuestros se ven en el registro.
 sh("settings put global hide_error_dialogs 1; input keyevent 4")
@@ -327,6 +330,199 @@ def _():
     pruebas()
     tap("Más opciones")
     tap("Ajustes")
+
+
+@step("renombrar-por-posicion")
+def _():
+    sh(f"mkdir -p {BASE}/pos; echo 1 > {BASE}/pos/IMG_2026.txt; echo 2 > {BASE}/pos/IMG_2027.txt")
+    pruebas()
+    tap("pos")
+    tap("Seleccionar todo")
+    tap("Cambiar el nombre")
+    tap("Posición")
+    tap("nº")
+    write("1")
+    tap("todas")
+    write("4")
+    tap("Texto")
+    write("Foto-")
+    time.sleep(1)
+    shot("posicion")
+    tap("Cambiar 2")
+    ok("quita e inserta por posición", until(lambda: exists("pos/Foto-2026.txt") and exists("pos/Foto-2027.txt")), sh(f"ls {BASE}/pos"))
+
+
+def add(kind, port="", folder=""):
+    """Crea una conexión con el equipo que ejecuta el emulador."""
+    home()
+    tap("Barra lateral")
+    tap("Añadir conexión")
+    time.sleep(1)
+    tap(kind, last=True)
+    for hint, text in [("Servidor: nombre o dirección", "10.0.2.2" + port + folder), ("Usuario (vacío: invitado)", "prueba"),
+                       ("Contraseña", "clave%s1"), ("Nombre en DOCFiles+ (opcional)", "Mi" + kind + port[1:])]:
+        tap(hint)
+        write(text)
+    sh("input keyevent 4")
+    time.sleep(1)
+
+
+def host(path):
+    try:
+        return open(path).read()
+    except OSError:
+        return None
+
+
+def hostwrite(path, text):
+    subprocess.run(["sudo", "-u", "prueba", "tee", path], input=text, text=True, stdout=subprocess.DEVNULL, check=True)
+
+
+def edit(name, text):
+    """Hace lo que haría un editor: escribir en la copia de trabajo de ese archivo."""
+    root = f"/data/data/{APP}/files/trabajo"
+    ids = sh(f"grep -l 'remotePath=.*{name}' {root}/*/datos.properties").split()
+    fresh = [i for i in ids if "retired=true" not in sh(f"cat {i}")]
+    f = fresh[-1].replace("datos.properties", "contenido")
+    sh(f"printf '{text}' > {f}")
+
+
+@step("smb-buscar")
+def _():
+    home()
+    tap("Barra lateral")
+    tap("Añadir conexión")
+    ok("encuentra equipos en la red", find("10.0.2.2", part=True, wait=60))
+
+
+@step("smb-clave-mala")
+def _():
+    add("SMB", folder="/pruebas")
+    tap("Contraseña") if find("Contraseña", wait=1) else None
+    a = [x for x in nodes() if x.get("password") == "true"][0]
+    x1, y1, x2, y2 = map(int, re.findall(r"\d+", a["bounds"]))
+    sh(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+    write("mal")
+    sh("input keyevent 4")
+    tap("Conectar")
+    ok("explica que la contraseña no vale", find("no acepta el usuario", part=True, wait=30))
+
+
+@step("smb-conectar")
+def _():
+    hostwrite("/srv/smb/remoto.txt", "de la red")
+    add("SMB", folder="/pruebas")
+    shot("formulario")
+    tap("Conectar")
+    ok("conecta por SMB y enseña la carpeta", find("remoto.txt", wait=40))
+
+
+def server(name):
+    home()
+    tap("Barra lateral")
+    tap(name, last=True)
+
+
+@step("smb-editar")
+def _():
+    server("MiSMB")
+    tap("remoto.txt")
+    ok("abre un archivo del servidor", find("HTML Viewer", wait=30))
+    tap("HTML Viewer")
+    time.sleep(3)
+    ok("se ve su contenido", find("de la red", part=True))
+    edit("remoto.txt", "editado en el movil")
+    sh(f"am start -n {APP}/.MainActivity")
+    ok("el cambio llega al servidor", until(lambda: host("/srv/smb/remoto.txt") == "editado en el movil", 60), str(host("/srv/smb/remoto.txt")))
+    ok("sin restos en el servidor", os.listdir("/srv/smb") == ["remoto.txt"], str(os.listdir("/srv/smb")))
+    # Lo cambia otro equipo mientras se edita aquí.
+    time.sleep(6)
+    hostwrite("/srv/smb/remoto.txt", "del ordenador")
+    edit("remoto.txt", "otra vez en el movil")
+    ok("un conflicto conserva las dos versiones", until(lambda: len(os.listdir("/srv/smb")) == 2, 60), str(os.listdir("/srv/smb")))
+    texts = sorted(host("/srv/smb/" + f) or "" for f in os.listdir("/srv/smb"))
+    ok("cada una con su texto", texts == ["del ordenador", "otra vez en el movil"], str(texts))
+
+
+@step("copiar-movil-smb")
+def _():
+    pruebas()
+    tap("carpeta", long=True)
+    shot("tira-con-servidor")
+    tap("MiSMB", last=True)
+    tap("Copiar", last=True)
+    ok("copia una carpeta al servidor", until(lambda: host("/srv/smb/carpeta/dentro/cinco.md") == "contenido cinco\n", 40), str(os.listdir("/srv/smb")))
+
+
+@step("ftps-conectar")
+def _():
+    add("FTP")
+    tap("Conectar")
+    ok("avisa del certificado", find("Confiar y conectar", wait=30))
+    shot("certificado")
+    tap("Confiar y conectar")
+    ok("conecta por FTP cifrado", find("Carpeta vacía", wait=40))
+
+
+@step("ftp-conectar")
+def _():
+    hostwrite("/srv/ftp2/plano.txt", "sin cifrar")
+    add("FTP", port=":2121")
+    tap("Conectar")
+    ok("avisa de que no cifra", find("no cifra", part=True, wait=30))
+    shot("sin-cifrar")
+    tap("Conectar", last=True)
+    ok("conecta por FTP sin cifrar", find("plano.txt", wait=40))
+
+
+@step("ftp-editar")
+def _():
+    server("MiFTP2121")
+    tap("plano.txt")
+    tap("HTML Viewer", wait=30)
+    time.sleep(3)
+    edit("plano.txt", "editado por FTP")
+    sh(f"am start -n {APP}/.MainActivity")
+    ok("sube aunque el FTP no deje renombrar encima", until(lambda: host("/srv/ftp2/plano.txt") == "editado por FTP", 60), str(host("/srv/ftp2/plano.txt")))
+    ok("sin restos en el FTP", until(lambda: os.listdir("/srv/ftp2") == ["plano.txt"], 10), str(os.listdir("/srv/ftp2")))
+
+
+@step("mover-smb-ftp")
+def _():
+    server("MiSMB")
+    tap("carpeta", long=True)
+    tap("Mover a")
+    tap("MiFTP", last=True, wait=3) if find("MiFTP", wait=3) else None
+    tap("Mover", last=True)
+    ok("mueve una carpeta de un servidor a otro", until(
+        lambda: host("/srv/ftp/carpeta/dentro/cinco.md") == "contenido cinco\n" and not os.path.exists("/srv/smb/carpeta"), 60),
+       str((os.listdir("/srv/ftp"), os.listdir("/srv/smb"))))
+
+
+@step("borrar-en-servidor")
+def _():
+    server("MiFTP")
+    tap("carpeta", long=True)
+    tap("Borrar")
+    ok("pregunta antes de borrar", find("¿Borrar para siempre?"))
+    shot("borrar-para-siempre")
+    ok("no borra sin confirmar", os.path.exists("/srv/ftp/carpeta/cuatro.md"))
+    tap("Borrar", last=True)
+    ok("borra al confirmar", until(lambda: os.listdir("/srv/ftp") == [], 40), str(os.listdir("/srv/ftp")))
+
+
+@step("servidor-apagado")
+def _():
+    subprocess.run(["sudo", "systemctl", "stop", "vsftpd"], check=True)
+    home()
+    tap("Barra lateral")
+    tap("MiFTP", last=True)
+    ok("avisa pronto si el servidor no está", find("No se llega a", part=True, wait=15))
+
+
+@step("barra-con-servidores")
+def _():
+    tap("Barra lateral")
 
 
 @step("tableta-apaisada")

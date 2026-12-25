@@ -93,10 +93,10 @@ class ChangesActivity : Activity() {
     private fun showItem(item: WorkItem) {
         val done = item.state == SyncState.SYNCED || item.state == SyncState.CONFLICT
         val details = buildString {
-            append(label(item)).append("\n\n").append("OneDrive/").append(item.remotePath)
+            append(label(item)).append("\n\n").append(Disks.show(item.full()))
             if (item.error.isNotEmpty()) append("\n\n").append(item.error)
             if (item.conflictOf.isNotEmpty()) {
-                append("\n\nEl original cambió mientras lo editabas y sigue en OneDrive/").append(item.conflictOf)
+                append("\n\nEl original cambió mientras lo editabas y sigue en ").append(Disks.show(item.full(item.conflictOf)))
             }
         }
         val actions = buildList<Pair<String, () -> Unit>> {
@@ -127,7 +127,7 @@ class ChangesActivity : Activity() {
         if (!empty) return retryNow()
         AlertDialog.Builder(this)
             .setTitle("El archivo está vacío")
-            .setMessage("Si lo subes, el archivo de OneDrive también quedará vacío.")
+            .setMessage("Si lo subes, el archivo de ${item.placeLabel} también quedará vacío.")
             .setPositiveButton("Subir vacío") { _, _ ->
                 val app = applicationContext
                 thread {
@@ -149,9 +149,9 @@ class ChangesActivity : Activity() {
             .setTitle(if (done) "¿Quitar del móvil?" else "¿Perder los cambios?")
             .setMessage(
                 if (done) {
-                    "Se borra la copia de este móvil. El archivo sigue en OneDrive. Cierra antes el editor si lo tienes abierto."
+                    "Se borra la copia de este móvil. El archivo sigue en ${item.placeLabel}. Cierra antes el editor si lo tienes abierto."
                 } else {
-                    "Los cambios de «${item.name}» no están en OneDrive. Si lo quitas, no se podrán recuperar."
+                    "Los cambios de «${item.name}» no están en ${item.placeLabel}. Si lo quitas, no se podrán recuperar."
                 },
             )
             .setPositiveButton(if (done) "Quitar" else "Perder los cambios") { _, _ ->

@@ -2,7 +2,7 @@
 
 Gestor de archivos para Android con SMB, FTP y OneDrive. Su requisito principal es que ningún cambio se pierda sin aviso.
 
-**Estado: 1.1, OneDrive y almacenamiento del dispositivo.** Es reciente: pruébala antes con archivos de los que tengas copia. SMB y FTP llegan en la siguiente entrega.
+**Estado: 1.2, OneDrive, SMB, FTP y almacenamiento del dispositivo.** Es reciente: pruébala antes con archivos de los que tengas copia.
 
 ## Qué hace
 
@@ -10,7 +10,8 @@ Gestor de archivos para Android con SMB, FTP y OneDrive. Su requisito principal 
 - Pestañas que se cambian deslizando, favoritos, historial y elementos fijados arriba.
 - Al seleccionar, una tira copia o mueve a otra pestaña, a una carpeta reciente o a un favorito.
 - Filtra al escribir y, con Intro, busca en las subcarpetas.
-- Copia y mueve entre el móvil, sus tarjetas y OneDrive. Al mover, el original solo se quita cuando la copia está comprobada.
+- Busca en la red equipos con SMB o FTP. En FTP usa la conexión cifrada si el servidor la ofrece y, si no, avisa.
+- Copia y mueve entre el móvil, sus tarjetas, OneDrive y los servidores. Al mover, el original solo se quita cuando la copia está comprobada.
 - Crea, copia, mueve, cambia el nombre y borra. Nunca sobrescribe: si hay algo con el mismo nombre, pregunta.
 - Edita con cualquier app, también Word, Excel y PowerPoint actuales, y recuerda cuál usas para cada tipo.
 - Comprime en ZIP y 7Z, con contraseña si quieres, y extrae también RAR, TAR y otros.
@@ -20,14 +21,15 @@ Gestor de archivos para Android con SMB, FTP y OneDrive. Su requisito principal 
 
 En OneDrive se abren solo para leer las imágenes, el audio, los vídeos, los comprimidos, HTML y los formatos antiguos de Office. OneDrive puede cambiar estos dos últimos al recibirlos, y no hay forma segura de comprobarlos.
 
-Lo borrado de OneDrive va a su papelera. Lo borrado del dispositivo se guarda 30 días en la papelera de la app, una carpeta oculta del mismo almacenamiento.
+Lo borrado de OneDrive va a su papelera. Lo borrado del dispositivo se guarda 30 días en la papelera de la app, una carpeta oculta del mismo almacenamiento. SMB y FTP no tienen papelera: ahí pregunta antes de borrar.
 
 ## Cómo protege los cambios
 
 1. El editor trabaja sobre una copia permanente, nunca sobre un temporal.
 2. El cambio se anota en disco antes de subirlo.
 3. Justo antes de subir, se compara la huella del original con la que tenía al abrirlo.
-4. Tras subir, se comprueba que la huella en OneDrive es la de lo enviado. En Office, que OneDrive retoca, se compara el contenido del documento.
+4. Tras subir, se comprueba que la huella en el destino es la de lo enviado. En Office, que OneDrive retoca, se compara el contenido del documento.
+   En SMB y FTP, que no dan huellas, se sube con un nombre provisional, se relee entero y solo entonces sustituye al original.
 5. No se puede mover, renombrar ni borrar algo que tenga cambios sin subir.
 6. Las copias ya subidas se borran del móvil tras 7 días sin uso. Las que tienen cambios, nunca.
 
@@ -41,8 +43,6 @@ Desinstalar la app o borrar sus datos sí elimina lo que no se haya subido.
 | `app/` | App en Kotlin. Solo añade bibliotecas para los comprimidos |
 | `tests/` | Pruebas de subidas y copias con cortes simulados, y recorrido por la app en un emulador |
 
-SMB y FTP van en el motor, pero aún no aparecen en la app.
-
 ## Compilar
 
 En GitHub: **Actions → Compilar APK → Run workflow**. No se compila al subir cambios.
@@ -54,7 +54,7 @@ La clave de firma está en el repositorio, así que la firma no demuestra quién
 ## Privacidad
 
 - Los permisos de archivos y de ver las aplicaciones instaladas se usan solo dentro de la app.
-- La sesión se guarda solo en el dispositivo, cifrada, y queda fuera de las copias de seguridad.
+- La sesión y las contraseñas de los servidores se guardan solo en el dispositivo, cifradas, y quedan fuera de las copias de seguridad.
 - La app habla directamente con Microsoft. No tiene servidores propios ni estadísticas.
 - Usa el identificador que Rclone comparte entre sus usuarios. Una organización puede bloquearlo.
 

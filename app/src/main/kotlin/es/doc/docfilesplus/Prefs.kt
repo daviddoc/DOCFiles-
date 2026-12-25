@@ -44,6 +44,7 @@ object Prefs {
     @Synchronized
     fun load(context: Context) {
         if (store != null) return
+        Servers.load(context)
         store = context.applicationContext.getSharedPreferences("ajustes", Context.MODE_PRIVATE)
         val saved = store?.getString("json", null)
         if (saved != null) runCatching { read(JSONObject(saved)) } else favorites = listOf("movil:", "movil:Download")
@@ -135,18 +136,21 @@ object Prefs {
         save()
     }
 
+    /** Los ajustes pueden venir de otro dispositivo, que tiene otras conexiones. */
+    private fun known(path: String) = Paths.place(path).let { !Servers.isServer(it) || Servers.find(it) != null }
+
     private fun read(o: JSONObject) {
         fun path(s: String) = s.also { require(Paths.place(it).isNotEmpty()) { "Ruta no válida: $it" } }
         fun list(a: JSONArray?) = (0 until (a?.length() ?: 0)).map { a!!.getString(it) }
-        val newTabs = list(o.optJSONArray("pestanas")).map(::path).ifEmpty { listOf("onedrive:") }
-        val newFavorites = list(o.optJSONArray("favoritos")).map(::path)
-        val newHistory = list(o.optJSONArray("historial")).map(::path)
+        val newTabs = list(o.optJSONArray("pestanas")).map(::path).filter(::known).ifEmpty { listOf("onedrive:") }
+        val newFavorites = list(o.optJSONArray("favoritos")).map(::path).filter(::known)
+        val newHistory = list(o.optJSONArray("historial")).map(::path).filter(::known)
         val pinned = o.optJSONObject("fijados") ?: JSONObject()
-        val newPins = pinned.keys().asSequence().associate { path(it) to list(pinned.getJSONArray(it)) }
+        val newPins = pinned.keys().asSequence().filter(::known).associate { path(it) to list(pinned.getJSONArray(it)) }
         val apps = o.optJSONObject("editores") ?: JSONObject()
         val newEditors = apps.keys().asSequence().associateWith { apps.getString(it) }
         val newSort = Sort.valueOf(o.optString("orden", Sort.NAME.name))
-        val newStart = path(o.optString("inicio", "onedrive:"))
+        val newStart = path(o.optString("inicio", "onedrive:")).takeIf(::known) ?: "onedrive:"
         val newPlace = TabsPlace.valueOf(o.optString("lugarPestanas", TabsPlace.BOTTOM.name))
 
         startFolder = newStart

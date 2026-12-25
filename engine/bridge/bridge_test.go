@@ -2,7 +2,9 @@ package bridge
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -118,6 +120,28 @@ func TestEngine(t *testing.T) {
 		t.Fatal("la carpeta movida sigue en su sitio")
 	}
 
+	// Sustituir un archivo por otro ya comprobado.
+	put := func(name, text string) {
+		if err := os.WriteFile(filepath.Join(dst, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("temporal", "nuevo")
+	put("final.txt", "viejo")
+	if Replace(dst, "temporal", "final.txt", false) == nil {
+		t.Fatal("no debe pisar un archivo sin permiso")
+	}
+	if err := Replace(dst, "temporal", "final.txt", true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = os.ReadFile(filepath.Join(dst, "final.txt")); string(got) != "nuevo" {
+		t.Fatalf("no se ha sustituido: %q", got)
+	}
+	sum := call(t, "operations/hashsumfile", map[string]any{"fs": dst, "remote": "final.txt", "hashType": "sha256", "download": true})["hash"]
+	if want := fmt.Sprintf("%x", sha256.Sum256([]byte("nuevo"))); sum != want {
+		t.Fatalf("huella %v, se esperaba %s", sum, want)
+	}
+
 	// La configuración debe quedar cifrada.
 	call(t, "config/create", map[string]any{
 		"name": "secreto", "type": "ftp",
@@ -132,7 +156,7 @@ func TestEngine(t *testing.T) {
 		t.Fatal("la configuración no está cifrada")
 	}
 	for _, m := range []string{"config/oauthstatus", "config/oauthstop", "operations/mkdir", "operations/stat", "operations/purge",
-		"operations/movefile", "operations/deletefile", "sync/copy", "sync/move", "core/stats", "core/version"} {
+		"operations/movefile", "operations/deletefile", "sync/copy", "sync/move", "core/stats", "core/version", "operations/hashsumfile", "operations/rmdirs", "job/stopgroup", "config/get"} {
 		if r := Call(m, "{}"); r.Status == 404 {
 			t.Fatalf("falta la orden %s", m)
 		}

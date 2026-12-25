@@ -144,7 +144,7 @@ class MainActivity : Activity() {
     private fun readWork() {
         unsent = Work.store(this).list()
             .filter { it.state != SyncState.SYNCED && it.state != SyncState.CONFLICT }
-            .associate { "${Disks.CLOUD}:${it.remotePath}" to it.state }
+            .associate { it.full() to it.state }
     }
 
     // ---------- construcción ----------
@@ -267,7 +267,7 @@ class MainActivity : Activity() {
 
     /** ¿Se puede leer esta carpeta? OneDrive necesita la sesión, y el dispositivo, el permiso. */
     private fun isReady(path: String) =
-        if (Disks.isCloud(path)) Session.connected else Disks.find(path) != null && Disks.hasAccess(this)
+        if (Disks.isCloud(path)) Session.connected else if (Disks.isNet(path)) Session.started && Disks.find(path) != null else Disks.find(path) != null && Disks.hasAccess(this)
 
     private fun render() {
         if (isDestroyed) return
@@ -393,13 +393,13 @@ class MainActivity : Activity() {
 
         val message: Pair<String, Pair<String, () -> Unit>?>? = when {
             Disks.find(Browser.path) == null -> "Ese almacenamiento no está conectado" to ("Ir a la carpeta de inicio" to { Browser.go(Prefs.startFolder) })
-            !Disks.isCloud(Browser.path) && !connected ->
+            !Disks.isRemote(Browser.path) && !connected ->
                 "Para ver los archivos de este dispositivo, Android pide que se lo permitas a DOCFiles+." to ("Dar permiso" to ::askAccess)
             Disks.isCloud(Browser.path) && Session.connecting ->
                 "Inicia sesión en el navegador y vuelve aquí.\n\nSi Microsoft pide la aprobación de un administrador, vuelve y pulsa Cancelar." to
                     ("Cancelar" to { Session.cancelConnect() })
-            Disks.isCloud(Browser.path) && !connected && Session.busy != null -> null
-            Disks.isCloud(Browser.path) && !Session.started -> "El motor no ha arrancado" to ("Reintentar" to { Session.start(this) })
+            !connected && Session.busy != null -> null
+            Disks.isRemote(Browser.path) && !Session.started -> "El motor no ha arrancado" to ("Reintentar" to { Session.start(this) })
             !connected -> "Conecta tu OneDrive para empezar" to ("Conectar" to { Session.connect(this) })
             items.isNotEmpty() -> null
             Browser.error != null -> "No se ha podido leer la carpeta.\n\n${Browser.error}" to ("Reintentar" to { Browser.reload() })
@@ -534,7 +534,7 @@ class MainActivity : Activity() {
                 Browser.clearSelection()
             }
             add(R.drawable.ic_more, "Más opciones") { itemMenu(it) }
-            add(R.drawable.ic_delete, "Borrar") { Browser.delete(this) }
+            add(R.drawable.ic_delete, "Borrar") { askDelete() }
         }
     }
 
@@ -674,7 +674,7 @@ class MainActivity : Activity() {
                 }.show()
             return
         }
-        if (item.size < BIG_FILE || !Disks.isCloud(item.path)) return openFile(item.path)
+        if (item.size < BIG_FILE || !Disks.isRemote(item.path)) return openFile(item.path)
         AlertDialog.Builder(this)
             .setTitle(item.name)
             .setMessage("Ocupa ${size(item.size)}. Para abrirlo hay que descargarlo entero.")
@@ -684,7 +684,7 @@ class MainActivity : Activity() {
     }
 
     private fun openFile(path: String, choose: Boolean = false) {
-        if (!Disks.isCloud(path)) {
+        if (!Disks.isRemote(path)) {
             try {
                 Work.openLocal(this, path, choose)
             } catch (e: ActivityNotFoundException) {
@@ -693,7 +693,7 @@ class MainActivity : Activity() {
             return
         }
         // Sin este permiso la app sube igual, pero no puede avisar en la barra de Android.
-        if (Work.canEdit(Paths.raw(path)) && Build.VERSION.SDK_INT >= 33 && !askedNotifications &&
+        if (Work.canEdit(path) && Build.VERSION.SDK_INT >= 33 && !askedNotifications &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             askedNotifications = true
@@ -824,6 +824,20 @@ class MainActivity : Activity() {
                 Browser.select(items.filter { !it.isDir && Paths.extension(it.name) in kinds })
             },
         )
+    }
+
+    /** En SMB y FTP no hay papelera, así que se pregunta antes. */
+    private fun askDelete() {
+        val items = selected()
+        if (items.none { Disks.isNet(it.path) }) return Browser.delete(this)
+        val place = Disks.find(items[0].path)?.label
+        AlertDialog.Builder(this)
+            .setTitle("¿Borrar para siempre?")
+            .setMessage(items.take(6).joinToString("\n") { "«${it.name}»" } + (if (items.size > 6) "\ny ${items.size - 6} más" else "") +
+                "\n\n$place no tiene papelera: no se podrá recuperar.")
+            .setPositiveButton("Borrar") { _, _ -> Browser.delete(this) }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     private fun askCompress(items: List<RemoteItem>) {
@@ -1050,10 +1064,27 @@ class MainActivity : Activity() {
         sidebar = null
     }
 
+    private fun editServer(id: String?) {
+        closeSidebar()
+        startActivity(Intent(this, ServerActivity::class.java).putExtra(ServerActivity.EXTRA_ID, id))
+    }
+
+    private fun removeServer(server: Server) {
+        val app = applicationContext
+        AlertDialog.Builder(this)
+            .setTitle("¿Quitar «${server.label}»?")
+            .setMessage("Se borran de este dispositivo la conexión y su contraseña. Los archivos del servidor no cambian.")
+            .setPositiveButton("Quitar") { _, _ ->
+                Session.run("Quitando la conexión…", { Servers.delete(app, server.id) }) { Browser.forgetPlace(server.id) }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
     private fun fillSidebar() {
         val panel = sidebar?.tag as? ScrollView ?: return
         val waiting = unsent.size
-        val key = listOf(Prefs.version, Browser.tabs.map { it.path }, Browser.current, sidebarHistory, waiting, unsent.values.toList(), Session.connected, Browser.path, Disks.local.map { it.id }, Disks.hasAccess(this))
+        val key = listOf(Prefs.version, Browser.tabs.map { it.path }, Browser.current, sidebarHistory, waiting, unsent.values.toList(), Session.connected, Browser.path, Disks.local.map { it.id }, Disks.hasAccess(this), Servers.list)
         if (!redraw(sidebar!!, key)) return
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1124,6 +1155,15 @@ class MainActivity : Activity() {
                 column.addView(Ui.row(this, R.drawable.ic_device, disk.label, free) { go("${disk.id}:") })
             }
             column.addView(Ui.row(this, R.drawable.ic_cloud, "OneDrive", if (Session.connected) "" else "Sin conectar") { go("${Disks.CLOUD}:") })
+            for (server in Servers.list) {
+                val row = Ui.row(this, R.drawable.ic_server, server.label, server.type.name) { go("${server.id}:") }
+                row.setOnLongClickListener {
+                    menu(it, "Editar" to { editServer(server.id) }, "Quitar" to { removeServer(server) })
+                    true
+                }
+                column.addView(row)
+            }
+            column.addView(Ui.row(this, R.drawable.ic_plus, "Añadir conexión") { editServer(null) })
             column.addView(Ui.line(this))
         }
         column.addView(Ui.row(this, R.drawable.ic_apps, "Aplicaciones") {

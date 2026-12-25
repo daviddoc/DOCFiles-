@@ -36,9 +36,26 @@ object Work {
 
     @Synchronized
     private fun parts(context: Context): Pair<WorkStore, Syncer> = instance ?: run {
+        Servers.load(context)
         val store = WorkStore(context.applicationContext.filesDir.resolve("trabajo"))
         store.removeUnfinished()
-        (store to Syncer(store, OneDrive, device = deviceName(context)) { notifyChange() }).also { instance = it }
+        (store to Syncer(store, OneDrive, device = deviceName(context), others = Servers::remoteFor) { notifyChange() }).also { instance = it }
+    }
+
+    private fun remote(path: String): Remote =
+        if (Disks.isCloud(path)) OneDrive else Servers.remote(Paths.place(path)) ?: throw EngineException("Esa conexión ya no existe")
+
+    // Con la ruta completa, para cualquier sitio que no esté en el dispositivo.
+
+    fun open(context: Context, path: String) = syncer(context).open(Paths.raw(path), remote(path))
+    fun requireClean(context: Context, path: String) = syncer(context).requireClean(Paths.raw(path), remote(path))
+    fun alter(context: Context, path: String, to: String?, change: () -> Unit) =
+        syncer(context).alter(Paths.raw(path), to?.let(Paths::raw), remote(path), change)
+
+    /** Lo que se ha escrito aquí y aún no está en el servidor, si lo hay. */
+    fun unsent(context: Context, path: String): WorkItem? {
+        val account = if (Disks.isCloud(path)) OneDrive.account() else Paths.place(path)
+        return store(context).find(account, Paths.raw(path))?.takeIf { syncer(context).isDirty(it) }
     }
 
     /** El nombre que la persona ha puesto al dispositivo o, si no hay, el modelo. */
@@ -98,7 +115,8 @@ object Work {
 
     /** Lo demás se abre solo para leer: así ver una foto no deja la app pendiente de cambios. */
     fun canEdit(path: String): Boolean {
-        if (Office.isReadOnly(path)) return false
+        // OneDrive retoca estos formatos y no se puede comprobar la subida; un servidor de red no toca nada.
+        if (Office.isReadOnly(path) && !Disks.isNet(path)) return false
         val type = mimeType(Paths.name(path))
         return listOf("image/", "audio/", "video/").none(type::startsWith) &&
             Paths.extension(path) !in setOf("apk", "zip", "7z", "rar", "gz", "tar")
@@ -115,7 +133,7 @@ object Work {
      * Si no hay ninguna, o con [choose], Android pregunta y se recuerda la respuesta.
      */
     fun openEditor(activity: Activity, item: WorkItem, choose: Boolean) {
-        val editable = canEdit(item.remotePath)
+        val editable = canEdit(item.full())
         if (editable) WatchService.start(activity)
         val uri = Uri.Builder().scheme("content").authority(WorkProvider.AUTHORITY)
             .appendPath(item.id).appendPath(item.name).build()

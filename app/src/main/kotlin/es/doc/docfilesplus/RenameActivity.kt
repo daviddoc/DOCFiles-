@@ -22,11 +22,18 @@ class RenameActivity : Activity() {
     private lateinit var find: EditText
     private lateinit var replace: EditText
     private lateinit var regex: CheckBox
+    private lateinit var removeAt: EditText
+    private lateinit var removeCount: EditText
+    private lateinit var insert: EditText
+    private lateinit var insertAt: EditText
+    private lateinit var fromEnd: CheckBox
     private lateinit var template: EditText
     private lateinit var start: EditText
     private lateinit var lower: CheckBox
     private lateinit var case: TextView
     private lateinit var apply: TextView
+    private val sections = ArrayList<Triple<TextView, View, () -> Boolean>>()
+    private var section = 0
     private var chosenCase = Rename.Case.SAME
     private var lines = emptyList<Rename.Line>()
     private val adapter = Lines()
@@ -57,6 +64,11 @@ class RenameActivity : Activity() {
         find = field("Buscar")
         replace = field("Cambiar por")
         regex = check("Expresión regular")
+        removeAt = field("nº", number = true)
+        removeCount = field("todas", number = true)
+        insert = field("Texto")
+        insertAt = field("nº", "1", number = true)
+        fromEnd = check("Contar desde el final del nombre")
         template = field("Nombre nuevo", "{nombre}")
         start = field("Desde", "1", number = true)
         lower = check("Extensión en minúsculas")
@@ -84,13 +96,36 @@ class RenameActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Ui.SURFACE)
             setPadding(dp(14), dp(6), dp(10), dp(10))
-            addView(row(find to 1f, replace to 1f))
-            addView(row(regex to 1f, lower to 1f))
-            addView(row(template to 3f, start to 1f))
-            addView(HorizontalScrollView(context).apply {
-                isHorizontalScrollBarEnabled = false
-                addView(tokens)
-            }, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = dp(4); bottomMargin = dp(8) })
+            fun group(vararg rows: View) = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                rows.forEach(::addView)
+            }
+            fun label(text: String) = Ui.text(context, text, 15f, Ui.DIM)
+            // Un apartado a la vista cada vez, para dejar sitio a la vista previa. Se aplican todos.
+            val names = row()
+            fun section(name: String, body: View, used: () -> Boolean) {
+                val index = sections.size
+                val chip = Ui.chip(context, name, 0) { section = index; preview() }
+                chip.gravity = Gravity.CENTER
+                sections += Triple(chip, body, used)
+                names.addView(chip, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) })
+            }
+            section("Buscar", group(row(find to 1f, replace to 1f), row(regex to 1f))) { find.text.isNotEmpty() }
+            section("Posición", group(
+                row(label("Quitar desde la posición") to 0f, removeAt to 1f, label("cuántas") to 0f, removeCount to 1.4f),
+                row(label("Insertar") to 0f, insert to 2.4f, label("en la posición") to 0f, insertAt to 1f),
+                row(fromEnd to 1f),
+            )) { removeAt.text.isNotEmpty() || insert.text.isNotEmpty() }
+            section("Nombre", group(
+                row(template to 3f, start to 1f),
+                HorizontalScrollView(context).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(tokens)
+                },
+                row(lower to 1f),
+            )) { template.text.toString() != "{nombre}" || lower.isChecked }
+            addView(names, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = dp(4); bottomMargin = dp(4) })
+            sections.forEach { addView(it.second, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { bottomMargin = dp(6) }) }
             for (chip in listOf(case, apply)) {
                 chip.minHeight = dp(46)
                 chip.gravity = Gravity.CENTER
@@ -134,12 +169,21 @@ class RenameActivity : Activity() {
         // Se llama también mientras se construyen los campos.
         if (!::apply.isInitialized) return
         val rule = Rename.Rule(
-            find.text.toString(), replace.text.toString(), regex.isChecked, template.text.toString(),
+            find.text.toString(), replace.text.toString(), regex.isChecked,
+            removeAt.text.toString().toIntOrNull()?.takeIf { it > 0 }, removeCount.text.toString().toIntOrNull(),
+            insert.text.toString(), insertAt.text.toString().toIntOrNull() ?: 1, fromEnd.isChecked, template.text.toString(),
             start.text.toString().toIntOrNull() ?: 1, chosenCase, lower.isChecked,
         )
         lines = Rename.plan(items, rule, { taken[it].orEmpty() })
         val problems = lines.count { it.problem != null }
         val changes = lines.count { it.name != it.item.name }
+        sections.forEachIndexed { i, (chip, body, used) ->
+            body.visibility = if (i == section) View.VISIBLE else View.GONE
+            chip.alpha = if (i == section) 1f else 0.6f
+            // Un punto recuerda qué apartados están cambiando algo.
+            chip.text = chip.text.toString().removeSuffix(" •") + if (used()) " •" else ""
+            chip.background = Ui.ripple(if (i == section) Ui.SELECTED else Ui.CHIP, dp(10).toFloat())
+        }
         case.text = name(chosenCase)
         apply.text = when {
             problems > 0 -> "$problems con problemas"

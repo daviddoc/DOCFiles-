@@ -85,5 +85,5 @@ jobs:
           gh release create ultima dist/DOCFilesPlus.apk \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "DOCFiles+ 1.1.$GITHUB_RUN_NUMBER" \
+            --title "DOCFiles+ 1.2.$GITHUB_RUN_NUMBER" \
             --notes "APK para Android 10 o posterior (ARM64). Compilación $GITHUB_RUN_NUMBER, $GITHUB_SHA."

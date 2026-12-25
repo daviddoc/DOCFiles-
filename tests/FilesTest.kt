@@ -96,6 +96,21 @@ fun filesTests() {
         }
         check(d.walk().none { it.name.contains("mal") }); check(Archives.inside(d, "a:b/c?.txt").path.endsWith("a_b/c_.txt"))
     }
+    test("de un servidor a otro, con cortes en cada paso") { d ->
+        fun full() = Cloud().apply { folders += listOf("T", "T/s"); files["T/a"] = "1".toByteArray(); files["T/s/b"] = "22".toByteArray() }
+        Transfer.temp = d
+        val copied = ArrayList<String>(); val to = Cloud()
+        Transfer.copy(full(), "T", true, to, "Z", Watch()) { copied += it }
+        check(to.files.mapValues { String(it.value) } == mapOf("Z/a" to "1", "Z/s/b" to "22") && copied.sorted() == listOf("T/a", "T/s/b"))
+        for (at in 0..20) for (up in listOf(true, false)) {
+            val from = full(); val target = Cloud(); (if (up) target else from).left = at
+            val done = ArrayList<String>()
+            val failed = fails { Transfer.copy(from, "T", true, target, "Z", Watch()) { done += it } } != null
+            check(from.files.size == 2)
+            if (failed) check(target.files.isEmpty() && target.folders.size == 1) else check(target.files.size == 2 && done.size == 2)
+        }
+        check(d.listFiles()!!.isEmpty()) { "quedan temporales" }
+    }
     test("renombrado masivo") {
         val now = LocalDateTime.of(2026, 12, 25, 10, 0)
         fun items(vararg n: String) = n.map { RemoteItem(it, "movil:F/$it", false, 1, "2026-01-02T12:00:00Z") }
@@ -108,6 +123,21 @@ fun filesTests() {
         check(Rename.plan(items("a.txt", "b.txt"), Rename.Rule(template = "x"), { emptySet() }).all { it.problem == "Se repite" })
         check(Rename.plan(items("a.txt"), Rename.Rule(template = "X"), { setOf("x.txt") }).single().problem == "Ya existe")
         check(Rename.plan(items("a.txt"), Rename.Rule(template = "a/b"), { emptySet() }).single().problem != null)
+    }
+    test("renombrado masivo: insertar y quitar por posición") {
+        fun one(r: Rename.Rule, n: String) = Rename.plan(listOf(RemoteItem(n, "movil:F/$n", false, 1, "")), r, { emptySet() }).single().name
+        check(one(Rename.Rule(insert = "X-", insertAt = 1), "abc.txt") == "X-abc.txt")
+        check(one(Rename.Rule(insert = "-", insertAt = 3), "abcd.txt") == "ab-cd.txt")
+        check(one(Rename.Rule(insert = "!", insertAt = 99), "abc.txt") == "abc!.txt")
+        check(one(Rename.Rule(insert = "_{n:02}", insertAt = 1, fromEnd = true), "abc.txt") == "abc_01.txt")
+        check(one(Rename.Rule(insert = "-", insertAt = 2, fromEnd = true), "abc.txt") == "ab-c.txt")
+        check(one(Rename.Rule(removeAt = 1, removeCount = 2), "abcd.txt") == "cd.txt")
+        check(one(Rename.Rule(removeAt = 3), "abcd.txt") == "ab.txt")
+        check(one(Rename.Rule(removeAt = 1, removeCount = 2, fromEnd = true), "abcd.txt") == "ab.txt")
+        check(one(Rename.Rule(removeAt = 2, removeCount = 1, fromEnd = true), "abcd.txt") == "abd.txt")
+        check(one(Rename.Rule(removeAt = 9, removeCount = 3), "abc.txt") == "abc.txt")
+        check(one(Rename.Rule(removeAt = 1, removeCount = 1, insert = "Z", insertAt = 2), "😀bc.txt") == "bZc.txt")
+        check(Rename.plan(listOf(RemoteItem("a.txt", "movil:a.txt", false, 1, "")), Rename.Rule(removeAt = 1), { emptySet() }).single().let { it.name == ".txt" })
     }
     test("renombrado masivo: cadenas e intercambios sin pisar nada") {
         val rnd = Random(7)

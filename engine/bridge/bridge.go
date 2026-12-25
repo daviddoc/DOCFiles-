@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/accounting"
@@ -54,6 +55,8 @@ func Start(configPath, password, cacheDir string) error {
 
 	ctx := context.Background()
 	fs.GetConfig(ctx).AskPassword = false
+	// Un servidor apagado no debe tener esperando a la persona.
+	fs.GetConfig(ctx).ConnectTimeout = fs.Duration(15 * time.Second)
 
 	if err := config.SetConfigPath(configPath); err != nil {
 		return err

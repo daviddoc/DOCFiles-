@@ -14,6 +14,14 @@ object Rename {
         val find: String = "",
         val replace: String = "",
         val regex: Boolean = false,
+        /** Quita [removeCount] letras desde la posición [removeAt], que empieza en 1. Sin cantidad, hasta el final. */
+        val removeAt: Int? = null,
+        val removeCount: Int? = null,
+        /** Texto que se mete en la posición [insertAt]. Admite las mismas marcas que [template]. */
+        val insert: String = "",
+        val insertAt: Int = 1,
+        /** Las dos posiciones se cuentan desde el final del nombre. */
+        val fromEnd: Boolean = false,
         /** Nombre sin la extensión. Admite {nombre}, {n}, {n:03}, {fecha}, {modificado} y {carpeta}. */
         val template: String = "{nombre}",
         val start: Int = 1,
@@ -58,21 +66,41 @@ object Rename {
             else -> find.replace(old, Matcher.quoteReplacement(rule.replace))
         }
         val day = DateTimeFormatter.ISO_LOCAL_DATE
-        val text = token.replace(rule.template) { m ->
+        fun fill(text: String, name: String) = token.replace(text) { m ->
             when (m.groupValues[1]) {
-                "nombre" -> found
+                "nombre" -> name
                 "n" -> (rule.start + index).toString().padStart(m.groupValues[2].toIntOrNull() ?: 1, '0')
                 "fecha" -> day.format(now)
                 "modificado" -> runCatching { day.format(Instant.parse(item.modified).atZone(ZoneId.systemDefault())) }.getOrDefault("")
                 else -> Paths.name(Paths.parent(item.path))
             }
         }
+        val cut = rule.removeAt?.let { remove(found, it, rule.removeCount, rule.fromEnd) } ?: found
+        val placed = if (rule.insert.isEmpty()) cut else insert(cut, fill(rule.insert, cut), rule.insertAt, rule.fromEnd)
+        val text = fill(rule.template, placed)
         return when (rule.case) {
             Case.SAME -> text
             Case.LOWER -> text.lowercase()
             Case.UPPER -> text.uppercase()
             Case.SENTENCE -> text.lowercase().replaceFirstChar { it.uppercase() }
         } + ext
+    }
+
+    // Se cuenta por letras completas, para no partir un emoji.
+
+    private fun remove(text: String, at: Int, count: Int?, fromEnd: Boolean): String {
+        val letters = text.codePoints().toArray()
+        val skip = (at - 1).coerceIn(0, letters.size)
+        val size = (count ?: letters.size).coerceIn(0, letters.size - skip)
+        val from = if (fromEnd) letters.size - skip - size else skip
+        return String(letters, 0, from) + String(letters, from + size, letters.size - from - size)
+    }
+
+    private fun insert(text: String, piece: String, at: Int, fromEnd: Boolean): String {
+        val letters = text.codePoints().toArray()
+        val skip = (at - 1).coerceIn(0, letters.size)
+        val place = if (fromEnd) letters.size - skip else skip
+        return String(letters, 0, place) + piece + String(letters, place, letters.size - place)
     }
 
     /**

@@ -69,7 +69,7 @@ object Notices {
         val item = items.firstOrNull() ?: return manager.cancel(PROBLEM_ID)
         val conflict = item.state == SyncState.CONFLICT
         val text = if (conflict) {
-            "El original cambió mientras editabas. Tu versión está en OneDrive como «${item.name}»."
+            "El original cambió mientras editabas. Tu versión está en ${item.placeLabel} como «${item.name}»."
         } else {
             "${item.error}\nEl cambio sigue guardado en el móvil."
         }

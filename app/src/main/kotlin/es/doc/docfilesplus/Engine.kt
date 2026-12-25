@@ -33,6 +33,15 @@ object Engine {
         }
     }
 
+    /** Pone un archivo ya comprobado en el sitio de otro, sin que el servidor se quede nunca sin ninguno. */
+    fun replace(fs: String, temp: String, dest: String, overwrite: Boolean) = try {
+        Bridge.replace(fs, temp, dest, overwrite)
+    } catch (e: Exception) {
+        throw EngineException(e.message ?: "No se ha podido sustituir el archivo")
+    }
+
+    fun previousName(path: String): String = Bridge.previousName(path)
+
     fun rarProgress(): Long = Bridge.rarProgress()
 
     fun call(method: String, input: JSONObject = JSONObject()): JSONObject {

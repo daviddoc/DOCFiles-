@@ -30,7 +30,7 @@ object CloudDisk : Disk {
         to.parentFile?.mkdirs()
         val part = File(to.parentFile, "${LocalDisk.PART}${UUID.randomUUID()}")
         try {
-            cancellable(watch) { OneDrive.download(path, part) }
+            Rclone.cancellable(watch) { OneDrive.download(path, part) }
             if (part.length() != state.size || OneDrive.hash(part) != state.hash) {
                 throw IOException("«${to.name}» no ha llegado bien. Inténtalo de nuevo.")
             }
@@ -44,7 +44,7 @@ object CloudDisk : Disk {
     override fun store(from: File, to: String, watch: Watch) {
         val modified = from.lastModified()
         val sent = RemoteState(OneDrive.hash(from), from.length())
-        cancellable(watch) { OneDrive.upload(from, to) }
+        Rclone.cancellable(watch) { OneDrive.upload(from, to) }
         val there = OneDrive.stat(to)
         val same = there == sent || there != null && there.size > 0 && when {
             // OneDrive retoca estos formatos: en los nuevos se compara el contenido; en los demás no se puede.
@@ -67,23 +67,9 @@ object CloudDisk : Disk {
             back.delete()
         }
     }
-
-    private fun cancellable(watch: Watch, block: () -> Unit) {
-        watch.check()
-        watch.onCancel = { OneDrive.stopTransfers() }
-        try {
-            block()
-        } catch (e: IOException) {
-            watch.check()
-            throw e
-        } finally {
-            watch.onCancel = {}
-        }
-        watch.check()
-    }
 }
 
-/** Los sitios que hay ahora mismo: OneDrive, el dispositivo y sus tarjetas. */
+/** Los sitios que hay ahora mismo: OneDrive, el dispositivo, sus tarjetas y los servidores. */
 object Disks {
     const val CLOUD = "onedrive"
     const val LOCAL = "movil"
@@ -108,10 +94,14 @@ object Disks {
         if (found.map { it.id to it.root } != local.map { it.id to it.root }) local = found.sortedBy { it.id != LOCAL }
     }
 
-    fun find(path: String): Disk? = Paths.place(path).let { id -> if (id == CLOUD) CloudDisk else local.firstOrNull { it.id == id } }
+    fun find(path: String): Disk? = Paths.place(path).let { id -> if (id == CLOUD) CloudDisk else local.firstOrNull { it.id == id } ?: Servers.find(id)?.let(::NetDisk) }
     fun of(path: String): Disk = find(path) ?: throw IOException("Ese almacenamiento no está conectado")
 
     fun isCloud(path: String) = Paths.place(path) == CLOUD
+    fun isNet(path: String) = Servers.isServer(Paths.place(path))
+
+    /** No está en el dispositivo: para editarlo hace falta una copia de trabajo. */
+    fun isRemote(path: String) = isCloud(path) || isNet(path)
     fun list(path: String) = of(path).list(Paths.raw(path))
     fun names(path: String) = of(path).names(Paths.raw(path))
 

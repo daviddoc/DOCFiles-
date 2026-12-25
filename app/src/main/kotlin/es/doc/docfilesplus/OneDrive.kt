@@ -3,16 +3,14 @@ package es.doc.docfilesplus
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.UUID
 
 data class Choice(val value: String, val label: String)
 
 /** Operaciones de OneDrive. Todas bloquean. */
-object OneDrive : Remote {
+object OneDrive : Rclone(), Remote {
     private const val REMOTE = "onedrive"
-    private const val FS = "$REMOTE:"
+    override val fs = "$REMOTE:"
     private const val HASH = "quickxor"
-    private const val GROUP = "traspaso"
     private const val EMPTY = "vacio"
 
     /** Biblioteca conectada; vacío si no hay sesión. */
@@ -21,7 +19,7 @@ object OneDrive : Remote {
         return if (config.optString("token").isEmpty()) "" else config.optString("drive_id")
     }
 
-    override fun stat(path: String): RemoteState? = stat(FS, path)
+    override fun stat(path: String): RemoteState? = stat(fs, path)
 
     override fun hash(file: File): String =
         stat(file.parent!!, file.name)?.hash ?: throw EngineException("Falta la copia en el móvil")
@@ -45,9 +43,9 @@ object OneDrive : Remote {
         return RemoteState(if (size == 0L) EMPTY else item.optJSONObject("Hashes")?.optString(HASH).orEmpty(), size)
     }
 
-    override fun download(path: String, target: File) = copy(FS, path, target.parent!!, target.name)
+    override fun download(path: String, target: File) = copy(fs, path, target.parent!!, target.name)
 
-    override fun upload(source: File, path: String) = copy(source.parent!!, source.name, FS, path)
+    override fun upload(source: File, path: String) = copy(source.parent!!, source.name, fs, path)
 
     fun isConnected(): Boolean {
         return account().isNotEmpty()
@@ -123,83 +121,5 @@ object OneDrive : Remote {
     /** Borra la sesión guardada en este dispositivo. */
     fun disconnect() {
         Engine.call("config/delete", JSONObject().put("name", REMOTE))
-    }
-
-    fun list(path: String): List<RemoteItem> {
-        val opt = JSONObject().put("noMimeType", true)
-        val items = Engine.call(
-            "operations/list",
-            JSONObject().put("fs", FS).put("remote", path).put("opt", opt),
-        ).getJSONArray("list")
-        return (0 until items.length()).map {
-            val item = items.getJSONObject(it)
-            RemoteItem(
-                name = item.getString("Name"),
-                path = item.getString("Path"),
-                isDir = item.getBoolean("IsDir"),
-                size = item.optLong("Size", -1),
-                modified = item.optString("ModTime"),
-            )
-        }
-    }
-
-    fun makeFolder(path: String) {
-        Engine.call("operations/mkdir", JSONObject().put("fs", FS).put("remote", path))
-    }
-
-    /** Copia dentro de OneDrive. El destino no debe existir. */
-    fun duplicate(path: String, isDir: Boolean, to: String) {
-        if (isDir) Engine.call("sync/copy", folders(path, to)) else Engine.call("operations/copyfile", files(path, to))
-    }
-
-    /** Corta la descarga o la subida en curso. */
-    fun stopTransfers() {
-        runCatching { Engine.call("job/stopgroup", JSONObject().put("group", GROUP)) }
-    }
-
-    /** Mueve o cambia el nombre. El destino no debe existir, salvo si solo cambian las mayúsculas. */
-    fun move(path: String, isDir: Boolean, to: String) {
-        if (!isDir) {
-            Engine.call("operations/movefile", files(path, to))
-            return
-        }
-        if (path.equals(to, ignoreCase = true)) {
-            val step = "$to ${UUID.randomUUID().toString().take(8)}"
-            Engine.call("sync/move", folders(path, step))
-            Engine.call("sync/move", folders(step, to))
-        } else {
-            Engine.call("sync/move", folders(path, to))
-        }
-    }
-
-    /** Envía a la papelera de OneDrive. */
-    fun remove(path: String, isDir: Boolean) {
-        Engine.call(
-            if (isDir) "operations/purge" else "operations/deletefile",
-            JSONObject().put("fs", FS).put("remote", path),
-        )
-    }
-
-    private fun files(from: String, to: String) =
-        JSONObject().put("srcFs", FS).put("srcRemote", from).put("dstFs", FS).put("dstRemote", to)
-
-    private fun folders(from: String, to: String) =
-        JSONObject().put("srcFs", FS + from).put("dstFs", FS + to)
-            .put("createEmptySrcDirs", true).put("deleteEmptySrcDirs", true)
-
-    /** Bytes recibidos o enviados por la transferencia en curso. */
-    fun transferred(): Long =
-        Engine.call("core/stats", JSONObject().put("group", GROUP)).optJSONArray("transferring")?.optJSONObject(0)?.optLong("bytes") ?: 0
-
-    private fun copy(srcFs: String, src: String, dstFs: String, dst: String) {
-        // IgnoreTimes: escribe siempre. Si no, dos guardados del mismo tamaño en el mismo segundo parecerían iguales.
-        // IgnoreSize e IgnoreChecksum: si Rclone ve que lo recibido no coincide, BORRA el destino. OneDrive retoca
-        // los documentos de Office, así que borraría el original. La comprobación la hace Syncer, sin borrar nada.
-        val config = JSONObject().put("IgnoreTimes", true).put("IgnoreSize", true).put("IgnoreChecksum", true)
-        Engine.call(
-            "operations/copyfile",
-            JSONObject().put("srcFs", srcFs).put("srcRemote", src).put("dstFs", dstFs).put("dstRemote", dst)
-                .put("_config", config).put("_group", GROUP),
-        )
     }
 }

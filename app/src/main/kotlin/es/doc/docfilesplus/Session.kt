@@ -54,6 +54,7 @@ object Session {
             Engine.start(app)
             // Restos de otras sesiones.
             Prefs.load(app)
+            Transfer.temp = app.cacheDir
             if (Disks.hasAccess(app)) {
                 val old = System.currentTimeMillis() - TRASH_MS
                 Disks.local.forEach { disk -> runCatching { disk.trash.cleanUp(old) } }
@@ -69,7 +70,7 @@ object Session {
         }) {
             started = true
             connected = it
-            if (it) Browser.reload()
+            Browser.reload()
         }
     }
 
@@ -131,7 +132,7 @@ object Session {
     }
 
     fun disconnect(context: Context) = run("Cerrando la sesión…", work = {
-        if (Work.syncer(context).scan() > 0) {
+        if (Work.store(context).list().any { !it.isNet && Work.syncer(context).isDirty(it) }) {
             throw EngineException("Hay cambios sin subir. Súbelos o quítalos en Cambios antes de desconectar.")
         }
         OneDrive.disconnect()
@@ -166,6 +167,8 @@ object Session {
             listOf("AADSTS65001", "AADSTS90094", "AADSTS90095", "access_denied", "consent")
                 .any { it in detail } ->
                 "Puede que tu organización exija la aprobación de un administrador.\n\n"
+            listOf("logon", "LOGON_FAILURE", "530 ", "user name or authentication").any { it in detail } ->
+                "El servidor no acepta el usuario o la contraseña.\n\n"
             "address already in use" in detail ->
                 "Otra app, quizá RSAF, está usando la conexión local. Deténla y repite.\n\n"
             else -> ""

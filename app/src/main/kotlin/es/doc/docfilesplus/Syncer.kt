@@ -15,6 +15,15 @@ interface Remote {
     /** Identifica la cuenta conectada; vacío si no hay ninguna. */
     fun account(): String
 
+    /** Nombre del sitio, para los avisos. */
+    val label: String get() = "OneDrive"
+
+    /**
+     * El servicio no da huellas: [stat] tiene que leer el archivo entero. Al abrir se
+     * descarga directamente, y [download] garantiza que no ha cambiado mientras tanto.
+     */
+    val slowHash: Boolean get() = false
+
     /** null solo si es seguro que el archivo no existe. Si no se sabe, lanza un error. */
     fun stat(path: String): RemoteState?
     fun download(path: String, target: File)
@@ -37,21 +46,25 @@ class Syncer(
     private val remote: Remote,
     private val settleMs: Long = 2000,
     device: String = "móvil",
+    /** Servidores de red, por su identificador. null si la cuenta es de [remote]. */
+    private val others: (account: String) -> Remote? = { null },
     private val onChange: () -> Unit = {},
 ) {
     private val lock = Any()
+    private fun remoteOf(item: WorkItem) = others(item.account) ?: remote
 
     /** Nombre del dispositivo apto para un archivo de OneDrive. */
     private val device = device.replace(Regex("[\"*:<>?/\\\\|\\p{Cntrl}]"), " ")
         .replace(Regex("\\s+"), " ").trim(' ', '.').take(40).trim(' ', '.').ifEmpty { "móvil" }
 
     /** Prepara la copia de trabajo de un archivo. Si tiene cambios sin subir, la conserva. */
-    fun open(path: String): WorkItem = synchronized(lock) {
+    fun open(path: String, remote: Remote = this.remote): WorkItem = synchronized(lock) {
         val account = remote.account()
-        if (account.isEmpty()) throw IOException("OneDrive no está conectado")
+        if (account.isEmpty()) throw IOException("${remote.label} no está conectado")
         val known = store.find(account, path)
         if (known != null && store.content(known.id).isFile && isDirty(known)) return known
 
+        if (remote.slowHash) return openSlow(path, remote, account, known)
         val state = remote.stat(path) ?: throw IOException("El archivo ya no está en OneDrive")
         if (state.hash.isEmpty()) throw IOException("OneDrive no da la huella de este archivo")
         if (known != null && store.content(known.id).isFile && unchanged(known, state)) return known
@@ -70,6 +83,27 @@ class Syncer(
         WorkStore.replace(incoming, store.content(id))
         if (known != null) store.get(known.id)?.let { store.save(it.copy(retired = true)) }
         save(WorkItem(id, account, path, state.hash, state.size, sha))
+    }
+
+    private fun openSlow(path: String, remote: Remote, account: String, known: WorkItem?): WorkItem {
+        val id = store.newId()
+        val incoming = store.incoming(id)
+        try {
+            remote.download(path, incoming)
+            val sha = sha256(incoming)
+            if (known != null && known.baseHash == sha && store.content(known.id).isFile) {
+                store.delete(id)
+                return known
+            }
+            if (Office.isModern(path)) incoming.copyTo(store.base(id), overwrite = true)
+            val size = incoming.length()
+            WorkStore.replace(incoming, store.content(id))
+            if (known != null) store.get(known.id)?.let { store.save(it.copy(retired = true)) }
+            return save(WorkItem(id, account, path, sha, size, sha))
+        } catch (e: IOException) {
+            store.delete(id)
+            throw e
+        }
     }
 
     /** ¿Hay algo que la persona podría perder si se borrase la copia? */
@@ -122,6 +156,7 @@ class Syncer(
         var item = store.get(id) ?: return true
         val snapshot = store.snapshot(id)
         try {
+            val remote = remoteOf(item)
             val sha = takeSnapshot(item) ?: return false
             if (sha == item.syncedSha) {
                 if (item.state != SyncState.SYNCED && item.state != SyncState.CONFLICT) {
@@ -130,8 +165,8 @@ class Syncer(
                 return true
             }
             val account = remote.account()
-            if (account.isEmpty()) throw IOException("OneDrive no está conectado")
-            if (account != item.account) throw IOException("Este archivo es de otra cuenta de OneDrive")
+            if (account.isEmpty()) throw IOException("${remote.label} no está conectado")
+            if (account != item.account) throw IOException("Este archivo es de otra cuenta de ${remote.label}")
             if (snapshot.length() == 0L && item.baseSize > 0 && !item.allowEmpty) {
                 throw IOException("El editor ha dejado el archivo vacío. Ábrelo para revisarlo o confirma la subida.")
             }
@@ -189,12 +224,13 @@ class Syncer(
 
     private fun uploadConflict(start: WorkItem, snapshot: File, sent: RemoteState, sha: String) {
         var item = start
+        val remote = remoteOf(item)
         // Un intento anterior pudo subir la versión de conflicto y cortarse después.
         val previous = item.conflictPath.takeIf { it.isNotEmpty() }?.let(remote::stat)
         var result = previous
         if (previous == null || !arrived(item, previous, sent, snapshot, item.conflictPath)) {
             if (item.conflictPath.isEmpty() || previous != null) {
-                item = save(item.copy(conflictPath = freeConflictPath(item.remotePath)))
+                item = save(item.copy(conflictPath = freeConflictPath(item.remotePath, remote)))
             }
             remote.upload(snapshot, item.conflictPath)
             result = verify(item, item.conflictPath, sent, snapshot)
@@ -218,7 +254,7 @@ class Syncer(
         )
     }
 
-    private fun freeConflictPath(path: String): String {
+    private fun freeConflictPath(path: String, remote: Remote): String {
         val folder = path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
         val name = path.substringAfterLast('/')
         val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
@@ -248,9 +284,9 @@ class Syncer(
     }
 
     private fun verify(item: WorkItem, path: String, sent: RemoteState, snapshot: File): RemoteState {
-        val there = remote.stat(path)
+        val there = remoteOf(item).stat(path)
         if (there == null || !arrived(item, there, sent, snapshot, path)) {
-            throw IOException("Lo que hay en OneDrive no coincide con lo enviado")
+            throw IOException("Lo que hay en ${remoteOf(item).label} no coincide con lo enviado")
         }
         return there
     }
@@ -268,6 +304,7 @@ class Syncer(
     /** Descarga el documento de OneDrive y compara lo que ha escrito la persona. */
     private fun sameDocument(item: WorkItem, path: String, there: RemoteState, local: File): Boolean {
         if (!local.isFile || there.size == 0L) return false
+        val remote = remoteOf(item)
         val copy = store.incoming(item.id)
         copy.delete()
         try {
@@ -287,14 +324,14 @@ class Syncer(
     }
 
     /** Falla si dentro de [path] hay algo que aún no está en OneDrive. */
-    fun requireClean(path: String): Unit = alter(path) {}
+    fun requireClean(path: String, remote: Remote = this.remote): Unit = alter(path, null, remote) {}
 
     /**
      * Ejecuta [change] sobre un archivo o carpeta remotos, sin que coincida con una subida.
      * No deja hacerlo si dentro hay cambios sin subir. Si [to] no es null, las copias de
      * trabajo siguen al archivo a su nuevo sitio.
      */
-    fun <T> alter(path: String, to: String? = null, change: () -> T): T = synchronized(lock) {
+    fun <T> alter(path: String, to: String? = null, remote: Remote = this.remote, change: () -> T): T = synchronized(lock) {
         val account = remote.account()
         val affected = store.list().filter { it.account == account && Paths.inside(it.remotePath, path) }
         affected.firstOrNull { isDirty(it) }?.let {

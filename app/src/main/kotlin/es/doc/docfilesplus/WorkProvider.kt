@@ -53,7 +53,7 @@ class WorkProvider : ContentProvider() {
             return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         }
         val item = item(uri)
-        if (mode != "r" && !Work.canEdit(item.remotePath)) throw SecurityException("Este tipo de archivo es de solo lectura")
+        if (mode != "r" && !Work.canEdit(item.full())) throw SecurityException("Este tipo de archivo es de solo lectura")
         val file = Work.store(context!!).content(item.id)
         // Sin MODE_CREATE: si la copia no está, es un error y no un archivo vacío.
         val flags = ParcelFileDescriptor.parseMode(mode) and ParcelFileDescriptor.MODE_CREATE.inv()
