@@ -1,6 +1,7 @@
 package es.doc.docfilesplus
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.PendingIntent
 import android.app.job.JobInfo
 import android.app.job.JobScheduler
@@ -10,12 +11,18 @@ import android.content.ClipData
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.StrictMode
 import android.provider.Settings
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.MimeTypeMap
+import android.widget.ArrayAdapter
+import android.widget.TextView
 import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
 
@@ -147,14 +154,14 @@ object Work {
         val lent = if (editable && Office.isModern(item.name)) runCatching { syncer(activity).lend(item) }.getOrNull() else null
         val uri = lent?.let { WorkProvider.disk(it) } ?: Uri.Builder().scheme("content").authority(WorkProvider.AUTHORITY)
             .appendPath(item.id).appendPath(item.name).build()
-        launch(activity, uri, item.name, editable, choose)
+        launch(activity, uri, item.name, editable, choose, lent)
     }
 
     /** Abre un archivo del dispositivo. Lo que guarde el editor va directo a él. */
     fun openLocal(activity: Activity, path: String, choose: Boolean) =
-        launch(activity, WorkProvider.disk(path), Paths.name(path), true, choose)
+        launch(activity, WorkProvider.disk(path), Paths.name(path), true, choose, Disks.of(path).file(Paths.raw(path)))
 
-    private fun launch(activity: Activity, uri: Uri, name: String, editable: Boolean, choose: Boolean) {
+    private fun launch(activity: Activity, uri: Uri, name: String, editable: Boolean, choose: Boolean, file: File?) {
         var flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
         if (editable) {
             flags = flags or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
@@ -167,6 +174,7 @@ object Work {
 
         val ext = Paths.extension(name)
         val known = Prefs.editors[ext]?.let(ComponentName::unflattenFromString)
+        if (editable && file != null && Office.isOffice(name) && launchOffice(activity, view, file, ext, known.takeIf { !choose })) return
         if (known != null && !choose) {
             try {
                 activity.startActivity(Intent(view).setComponent(known))
@@ -187,6 +195,60 @@ object Work {
         activity.startActivity(
             Intent.createChooser(view, "Abrir $name con", chosen.intentSender).addFlags(flags),
         )
+    }
+
+    /**
+     * Las apps de Microsoft tratan como de solo lectura lo que se les da como content://, aunque puedan
+     * escribir en ello: solo guardan en el sitio si reciben la ruta (file://). Las demás siguen con [view].
+     * El selector de Android no permite distinguirlas, así que la lista es propia.
+     */
+    private fun launchOffice(activity: Activity, view: Intent, file: File, ext: String, known: ComponentName?): Boolean {
+        val direct = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.fromFile(file), view.type)
+        val packages = activity.packageManager
+        fun apps(intent: Intent) = packages.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY).filter { it.activityInfo.exported }
+        fun microsoft(name: String) = name.startsWith("com.microsoft.")
+        val byPath = apps(direct).filter { microsoft(it.activityInfo.packageName) }.distinctBy { it.activityInfo.packageName }
+        val able = byPath.map { it.activityInfo.packageName }.toSet()
+        fun open(app: ComponentName): Boolean {
+            // La actividad que admite rutas puede no ser la que se recordó.
+            val target = byPath.firstOrNull { it.activityInfo.packageName == app.packageName }?.activityInfo?.let { ComponentName(it.packageName, it.name) }
+            if (microsoft(app.packageName)) OpenLog.note("${app.packageName}: .$ext ${if (target != null) "por su ruta" else "sin ruta, no la admite"}")
+            // Android no deja por defecto pasar rutas a otra app. Esta restricción no protege nada más aquí.
+            if (target != null) StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder().build())
+            return try {
+                activity.startActivity(if (target != null) direct.setComponent(target) else Intent(view).setComponent(app))
+                true
+            } catch (e: ActivityNotFoundException) {
+                false
+            } catch (e: SecurityException) {
+                false
+            }
+        }
+        if (known != null) {
+            if (open(known)) return true
+            Prefs.setEditor(ext, null)
+        }
+        val list = byPath + apps(view).filter { it.activityInfo.packageName !in able && it.activityInfo.packageName != activity.packageName }
+        if (list.isEmpty()) return false
+        val names = list.map { it.loadLabel(packages).toString() }
+        val rows = object : ArrayAdapter<String>(activity, android.R.layout.simple_list_item_1, names) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                (super.getView(position, convertView, parent) as TextView).apply {
+                    val side = Ui.dp(context, 32)
+                    setCompoundDrawables(list[position].loadIcon(packages).apply { setBounds(0, 0, side, side) }, null, null, null)
+                    compoundDrawablePadding = Ui.dp(context, 16)
+                }
+        }
+        AlertDialog.Builder(activity)
+            .setTitle("Abrir ${file.name} con")
+            .setAdapter(rows) { _, index ->
+                val app = list[index].activityInfo.let { ComponentName(it.packageName, it.name) }
+                if (open(app)) Prefs.setEditor(ext, app.flattenToString())
+                else android.widget.Toast.makeText(activity, "${names[index]} no ha podido abrirlo", android.widget.Toast.LENGTH_LONG).show()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+        return true
     }
 }
 

@@ -51,7 +51,7 @@ jobs:
           gomobile bind -trimpath -ldflags "-s -w" -target=android/amd64 -androidapi 29 \
             -javapkg=es.doc.docfilesplus.engine -o ../app/libs/engine.aar ./bridge
           cd ..
-          gradle --no-daemon :app:assembleRelease
+          gradle --no-daemon :app:assembleRelease :oficina:assembleDebug
 
       - name: Permitir KVM
         run: |

@@ -36,7 +36,7 @@ Lo borrado de una nube va a la papelera de esa nube. Lo borrado del dispositivo 
 
 Los documentos propios de Google no son archivos: se abren en su app. Fuera de Google Drive se copian convertidos a Word, Excel o PowerPoint, y no se pueden mover.
 
-Para que Office pueda guardar en el sitio, los documentos de Word, Excel y PowerPoint de una nube o un servidor se prestan en una copia dentro de `Android/media/es.doc.docfilesplus`. Mientras está ahí, la pueden leer otras apps con permiso de almacenamiento. Se retira al día siguiente de subirse.
+Las apps de Microsoft tratan como de solo lectura lo que reciben como `content://`, así que se les da la ruta del archivo (`file://`). Por eso los documentos de Word, Excel y PowerPoint de una nube o un servidor se prestan en una copia dentro de `Android/media/es.doc.docfilesplus`. Mientras está ahí, la pueden leer otras apps con permiso de almacenamiento. Se retira al día siguiente de subirse.
 
 Desinstalar la app o borrar sus datos sí elimina lo que no se haya subido.
 

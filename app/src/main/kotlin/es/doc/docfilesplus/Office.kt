@@ -14,6 +14,10 @@ object Office {
     private val opaque = setOf("doc", "dot", "xls", "xlsb", "ppt", "pps", "html", "htm", "aspx", "one")
 
     fun isModern(path: String) = Paths.extension(path) in modern
+    private val old = setOf("doc", "dot", "xls", "xlsb", "ppt", "pps")
+
+    /** Lo que abren Word, Excel y PowerPoint. */
+    fun isOffice(path: String) = isModern(path) || Paths.extension(path) in old
     fun isReadOnly(path: String) = Paths.extension(path) in opaque
 
     /** Partes del documento con lo que ha escrito la persona, con su tamaño y su suma. */

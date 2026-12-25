@@ -92,7 +92,7 @@ class WorkProvider : ContentProvider() {
                     when (it) {
                         OpenableColumns.DISPLAY_NAME -> name
                         OpenableColumns.SIZE -> file.length()
-                        // Office lo necesita para guardar en el sitio; si no, solo ofrece hacer una copia.
+                        // Algunos editores la usan para guardar en el sitio. A los de Microsoft se les da file:// (ver Work).
                         DATA -> disk?.path
                         "last_modified" -> file.lastModified()
                         "date_modified" -> file.lastModified() / 1000
@@ -132,9 +132,13 @@ object OpenLog {
         val who = provider.callingPackage ?: return
         if (!who.startsWith("com.microsoft")) return
         val granted = provider.context!!.checkCallingUriPermission(uri, android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == 0
+        note("${who.substringAfterLast('.')} $what (.${Paths.extension(uri.lastPathSegment.orEmpty())}, puede escribir: ${if (granted) "sí" else "no"})")
+    }
+
+    fun note(text: String) {
         val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date())
         synchronized(lines) {
-            lines += "$time ${who.substringAfterLast('.')} $what (.${Paths.extension(uri.lastPathSegment.orEmpty())}, puede escribir: ${if (granted) "sí" else "no"})"
+            lines += "$time $text"
             while (lines.size > 40) lines.removeFirst()
         }
     }
