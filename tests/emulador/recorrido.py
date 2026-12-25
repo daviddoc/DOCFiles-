@@ -103,7 +103,7 @@ def pruebas():
     tap("Móvil")
     tap("Download")
     tap("DOCFiles-pruebas")
-    assert find("uno.md")
+    assert find("carpeta")
 
 
 def until(test, wait=20):
@@ -325,6 +325,7 @@ def _():
         new(name)
         tap("Crear", last=True)
         ok(f"crea {name}", until(lambda: exists(name)) and "[Content_Types].xml" in sh(f"unzip -l {BASE}/{name}"))
+        sh(f"rm {BASE}/{name}")
     new("viejo.doc")
     ok("avisa del formato antiguo", find("Usa .docx", part=True))
 
@@ -556,6 +557,9 @@ def cloud(kind, page):
     chrome = until(lambda: "chrome" in sh("dumpsys activity activities | grep -m1 ResumedActivity"), 40)
     ok(f"{kind}: abre el navegador", chrome)
     time.sleep(12)
+    if find("No thanks", wait=2):
+        tap("No thanks")
+        time.sleep(2)
     shot("acceso-" + kind.replace(" ", ""))
     seen = " ".join(x["text"] for x in nodes())
     ok(f"{kind}: llega a su página de acceso", any(p in seen.lower() for p in page), seen[:400])
