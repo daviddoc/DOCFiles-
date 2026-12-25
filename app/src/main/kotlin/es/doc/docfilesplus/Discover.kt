@@ -28,7 +28,7 @@ object Discover {
         val pool = Executors.newFixedThreadPool(64)
         for (host in hosts) {
             pool.execute {
-                val types = Server.Type.entries.filter { isOpen(host, it.port) }
+                val types = Server.Type.network.filter { isOpen(host, it.port) }
                 if (types.isEmpty()) return@execute
                 val ip = host.hostAddress!!
                 val name = netbios(host) ?: host.canonicalHostName.takeIf { it != ip }?.substringBefore('.') ?: ip

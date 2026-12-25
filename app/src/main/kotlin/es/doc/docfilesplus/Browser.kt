@@ -381,6 +381,7 @@ object Browser {
         } else {
             // Entre sitios distintos se copia, se comprueba y solo entonces va el original a su papelera.
             val copied = ArrayList<String>()
+            watch.moving = true
             copyOne(context, path, isDir, to, watch) { copied += it }
             // En SMB y FTP no hay papelera: se borra solo lo copiado, por si ha llegado algo entretanto.
             if (from is NetDisk) guard(context, path, null) { from.drive.removeCopied(Paths.raw(path), isDir, copied) }
@@ -537,28 +538,23 @@ object Browser {
         }
     }
 
-    /** Crea una carpeta o un archivo vacío. [ready] recibe la ruta del archivo creado. */
-    fun create(context: Context, name: String, isDir: Boolean, ready: (String) -> Unit) {
+    /** Crea «archivo.ext», «carpeta/» o una ruta entera. [ready] recibe la ruta del archivo creado. */
+    fun create(context: Context, text: String, ready: (String) -> Unit) {
+        val app = context.applicationContext
         val folder = path
-        val target = Paths.join(folder, name)
-        val temp = File(context.cacheDir, "temporal-${UUID.randomUUID()}")
-        finishDeletion(context)
-        work("Creando «$name»…", {
-            val disk = Disks.of(folder)
-            if (name.lowercase() in Disks.names(folder)) throw EngineException("Ya hay algo que se llama «$name»")
-            if (isDir) {
-                disk.makeFolder(Paths.raw(target))
-            } else {
-                try {
-                    check(temp.createNewFile()) { "No hay espacio en el móvil" }
-                    disk.store(temp, Paths.raw(target), Watch())
-                } finally {
-                    temp.delete()
-                }
+        val temp = File(app.cacheDir, "temporal-${UUID.randomUUID()}")
+        finishDeletion(app)
+        work("Creando…", { Create.run(Disks.of(folder), Paths.raw(folder), text, temp) }) { made ->
+            val place = "${Paths.place(folder)}:"
+            val first = place + made.first
+            refresh(listOf(folder, Paths.parent(place + made.target), Paths.parent(first)))
+            // Sin papelera no se ofrece deshacer: borraría para siempre lo que ya se hubiera escrito dentro.
+            val undo = if (!Disks.hasTrash(first)) null else {
+                val whole = first != place + made.target || made.isDir
+                { undo(app, listOf(Done(RemoteItem(Paths.name(first), first, whole, 0, ""), first)), false) }
             }
-        }) {
-            refresh(listOf(folder))
-            if (isDir) snack = Snack("Carpeta «$name» creada", null) else ready(target)
+            snack = Snack("Creado «${Paths.name(made.target)}»", undo)
+            if (!made.isDir) ready(place + made.target)
         }
     }
 
@@ -655,7 +651,7 @@ object Browser {
         finishDeletion(app)
         selection = null
         // En SMB y FTP no hay papelera: la pantalla ya ha preguntado.
-        if (items.any { Disks.isNet(it.path) }) return deleteNow(app, items)
+        if (items.any { !Disks.hasTrash(it.path) }) return deleteNow(app, items)
         leaving += items.map { it.path }
         val task = Runnable { deleteNow(app, items) }
         deletion = task

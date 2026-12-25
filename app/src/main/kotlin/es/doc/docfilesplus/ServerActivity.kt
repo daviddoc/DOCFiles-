@@ -13,10 +13,11 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
+import org.json.JSONObject
 import java.io.IOException
 import kotlin.concurrent.thread
 
-/** Añadir o cambiar una conexión SMB o FTP. */
+/** Añadir o cambiar una conexión. */
 class ServerActivity : Activity() {
     private var old: Server? = null
     private lateinit var type: RadioGroup
@@ -42,6 +43,8 @@ class ServerActivity : Activity() {
         Servers.load(this)
         old = intent.getStringExtra(EXTRA_ID)?.let(Servers::find)
         title = if (old == null) "Añadir conexión" else "Editar conexión"
+        val chosen = old?.type ?: Server.Type.valueOf(intent.getStringExtra(EXTRA_TYPE) ?: Server.Type.SMB.name)
+        if (chosen.cloud) return buildCloud(chosen)
 
         fun field(hint: String, value: String?, kind: Int = InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) = EditText(this).apply {
             this.hint = hint
@@ -54,8 +57,8 @@ class ServerActivity : Activity() {
         }
         type = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
-            Server.Type.entries.forEachIndexed { i, t ->
-                addView(RadioButton(context).apply { id = i + 1; text = t.name; textSize = 16f; setPadding(0, 0, dp(28), 0) })
+            Server.Type.network.forEachIndexed { i, t ->
+                addView(RadioButton(context).apply { id = i + 1; text = t.title; textSize = 16f; setPadding(0, 0, dp(28), 0) })
             }
             check((old?.type ?: Server.Type.SMB).ordinal + 1)
             setOnCheckedChangeListener { _, _ -> showType() }
@@ -113,12 +116,85 @@ class ServerActivity : Activity() {
         if (old == null) search()
     }
 
+    /** Google Drive y kDrive: la sesión se inicia en el navegador, así que casi no hay nada que rellenar. */
+    private fun buildCloud(kind: Server.Type) {
+        if (old == null) title = "Añadir ${kind.title}"
+        fun field(hint: String, value: String = "") = EditText(this).apply {
+            this.hint = hint
+            setText(value)
+            isSingleLine = true
+            textSize = 16f
+            minHeight = dp(50)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        val name = field("Nombre en DOCFiles+", old?.label ?: free(kind.title))
+        val google = kind == Server.Type.GDRIVE
+        val first = field(if (google) "ID de cliente" else "Número o dirección web del kDrive")
+        val second = field("Secreto del cliente")
+        fun server() = Server(
+            old?.id ?: Servers.newId(), kind, name.text.toString().trim().replace(Regex("[:/\\\\]"), " ").ifEmpty { kind.title }, "", 0, "",
+        )
+        fun login() {
+            val options = JSONObject()
+            val value = first.text.toString().trim()
+            if (google) {
+                options.put("scope", "drive").put("show_all_gdocs", "true")
+                if (value.isNotEmpty() != second.text.isNotBlank()) {
+                    second.error = "Hacen falta el ID y el secreto"
+                    return
+                }
+                if (value.isNotEmpty()) options.put("client_id", value).put("client_secret", second.text.toString().trim())
+            } else if (value.isNotEmpty()) {
+                options.put("drive_id", Servers.driveNumber(value) ?: run {
+                    first.error = "Ahí no está el número: va detrás de «/drive/»"
+                    return
+                })
+            }
+            Session.connect(this, server(), options)
+            finish()
+        }
+        val pad = dp(18)
+        fun note(text: String) = Ui.text(this, text, 14f, Ui.DIM).apply { setPadding(0, dp(10), 0, dp(6)) }
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(Ui.BACKGROUND)
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(pad, dp(12), pad, pad)
+                addView(name)
+                if (old != null) {
+                    addView(Ui.chip(context, "Guardar el nombre", 0) {
+                        Servers.put(server())
+                        finish()
+                    }.apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(Ui.MATCH, dp(50)).apply { topMargin = dp(10) })
+                    addView(Ui.line(context))
+                }
+                addView(Ui.chip(context, if (old == null) "Iniciar sesión" else "Volver a iniciar sesión", 0, Ui.ACCENT) { login() }
+                    .apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(Ui.MATCH, dp(50)).apply { topMargin = dp(10) })
+                addView(note("Se abrirá el navegador. Al terminar, vuelve a DOCFiles+."))
+                addView(Ui.line(context))
+                addView(note(
+                    if (google) "Tu propio identificador (opcional). Sin él se usa el que Rclone comparte entre todos sus usuarios, que Google limitará mucho desde el 1 de abril de 2027. Se crea gratis en la consola de Google, como «aplicación de escritorio», y hay que dejarlo publicado «en producción» o la sesión caduca cada semana."
+                    else "Solo si no se encuentra tu kDrive o tienes varios: abre la web de kDrive y copia aquí su dirección.",
+                ))
+                addView(first)
+                if (google) addView(second)
+            })
+        })
+    }
+
+    /** «Google Drive» o, si ya hay una, «Google Drive 2». */
+    private fun free(name: String): String {
+        val taken = Servers.list.map { it.label.lowercase() }
+        return if (name.lowercase() !in taken) name else (2..99).map { "$name $it" }.first { it.lowercase() !in taken }
+    }
+
     override fun onNavigateUp(): Boolean {
         finish()
         return true
     }
 
-    private fun chosenType() = Server.Type.entries[type.checkedRadioButtonId - 1]
+    private fun chosenType() = Server.Type.network[type.checkedRadioButtonId - 1]
     private fun showType() {
         domain.visibility = if (chosenType() == Server.Type.SMB) View.VISIBLE else View.GONE
         port.hint = "Puerto (${chosenType().port})"
@@ -148,7 +224,7 @@ class ServerActivity : Activity() {
 
     private fun show(item: Discover.Found) {
         found += item
-        foundList.addView(Ui.row(this, R.drawable.ic_server, item.name, "${item.type.name}\n${item.host}") {
+        foundList.addView(Ui.row(this, R.drawable.ic_server, item.name, "${item.type.title}\n${item.host}") {
             type.check(item.type.ordinal + 1)
             host.setText(item.host)
             port.setText("")
@@ -160,7 +236,7 @@ class ServerActivity : Activity() {
     /** Lee los campos. Admite que se pegue una dirección entera, como smb://servidor/carpeta. */
     private fun read(): Server? {
         var address = host.text.toString().trim().replace('\\', '/')
-        Server.Type.entries.forEach { t ->
+        Server.Type.network.forEach { t ->
             if (address.startsWith("${t.name}://", true)) type.check(t.ordinal + 1)
         }
         address = address.substringAfter("://").trim('/')
@@ -260,5 +336,6 @@ class ServerActivity : Activity() {
 
     companion object {
         const val EXTRA_ID = "conexion"
+        const val EXTRA_TYPE = "tipo"
     }
 }

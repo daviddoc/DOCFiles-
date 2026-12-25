@@ -6,11 +6,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.URL
 import java.util.UUID
 
-/** Una conexión SMB o FTP. La contraseña no está aquí: va en la configuración cifrada del motor. */
+/** Una conexión añadida por la persona. Contraseñas y sesiones no están aquí: van en la configuración cifrada del motor. */
 data class Server(
     val id: String,
     val type: Type,
@@ -25,7 +27,15 @@ data class Server(
     /** Se acepta un certificado que nadie avala, como el de muchos servidores domésticos. */
     val trust: Boolean = false,
 ) {
-    enum class Type(val port: Int) { SMB(445), FTP(21) }
+    /** [kind] es su nombre en Rclone. */
+    enum class Type(val title: String, val kind: String, val port: Int, val cloud: Boolean = false) {
+        SMB("SMB", "smb", 445), FTP("FTP", "ftp", 21),
+        GDRIVE("Google Drive", "drive", 0, true), KDRIVE("kDrive", "kdrive", 0, true);
+
+        companion object {
+            val network = listOf(SMB, FTP)
+        }
+    }
     enum class Security { NONE, EXPLICIT, IMPLICIT }
 
     /** Falla enseguida si no se llega al servidor. */
@@ -58,7 +68,8 @@ object Servers {
     fun isServer(id: String) = id.startsWith(PREFIX)
     fun newId() = PREFIX + UUID.randomUUID().toString().take(8)
     fun find(id: String) = list.firstOrNull { it.id == id }
-    fun remote(id: String): NetDrive? = find(id)?.let { NetDrive(it) }
+    fun remote(id: String): Remote? = find(id)?.let { if (it.type.cloud) CloudDrive(it) else NetDrive(it) }
+    fun disk(server: Server): Disk = if (server.type.cloud) CloudStore(server.id, server.label, CloudDrive(server)) else NetDisk(server)
 
     /** Para el sincronizador: null si la cuenta es de OneDrive, y un error si el servidor se ha quitado. */
     fun remoteFor(account: String): Remote? =
@@ -104,8 +115,53 @@ object Servers {
         } finally {
             runCatching { Engine.call("config/delete", JSONObject().put("name", trial)) }
         }
-        write(if (find(server.id) == null) list + server else list.map { if (it.id == server.id) server else it })
+        put(server)
     }
+
+    /** Guarda los datos que no son secretos, como el nombre. */
+    fun put(server: Server) = write(if (find(server.id) == null) list + server else list.map { if (it.id == server.id) server else it })
+
+    /**
+     * Inicia sesión en una nube y la guarda. Se hace con otro nombre: si se cancela o falla,
+     * la sesión anterior sigue como estaba.
+     */
+    fun login(server: Server, parameters: JSONObject, ask: (title: String, options: List<Choice>) -> String) {
+        val trial = "prueba-${server.id}"
+        try {
+            Login.run(trial, server.type.kind, parameters, ask)
+            val token = Engine.call("config/get", JSONObject().put("name", trial)).optString("token")
+            if (token.isEmpty()) throw EngineException("La conexión no se ha completado")
+            val final = JSONObject(parameters.toString()).put("token", token)
+            if (server.type == Server.Type.KDRIVE && final.optString("drive_id").isEmpty()) final.put("drive_id", findDrive(token, ask))
+            Login.run(trial, server.type.kind, final, ask)
+            CloudDrive(server, trial).list("")
+            // La prueba puede haber renovado la sesión.
+            final.put("token", Engine.call("config/get", JSONObject().put("name", trial)).getString("token"))
+            Login.run(server.id, server.type.kind, final, ask)
+        } finally {
+            runCatching { Engine.call("config/delete", JSONObject().put("name", trial)) }
+        }
+        put(server)
+    }
+
+    /** Una cuenta de Infomaniak puede tener varios kDrive. Si no se puede saber cuáles, se pregunta. */
+    private fun findDrive(token: String, ask: (String, List<Choice>) -> String): String {
+        val drives = runCatching {
+            val web = URL("https://api.infomaniak.com/2/drive/init?with=drives").openConnection() as HttpURLConnection
+            web.connectTimeout = 15_000
+            web.readTimeout = 15_000
+            web.setRequestProperty("Authorization", "Bearer " + JSONObject(token).getString("access_token"))
+            val list = web.inputStream.use { JSONObject(it.reader().readText()) }.getJSONObject("data").getJSONArray("drives")
+            (0 until list.length()).map { list.getJSONObject(it) }.map { Choice(it.getLong("id").toString(), it.optString("name", "kDrive")) }
+        }.getOrDefault(emptyList())
+        if (drives.size == 1) return drives[0].value
+        if (drives.size > 1) return ask("Elige el kDrive", drives)
+        val typed = ask("Abre tu kDrive en la web y copia aquí su dirección, o el número que va detrás de «/drive/»", emptyList())
+        return driveNumber(typed) ?: throw EngineException("Ahí no está el número del kDrive. Es el que va detrás de «/drive/» en su dirección.")
+    }
+
+    fun driveNumber(text: String): String? =
+        (Regex("/drive/(\\d+)").find(text) ?: Regex("^\\s*(\\d+)\\s*$").find(text))?.groupValues?.get(1)
 
     private fun configure(name: String, s: Server, password: String?, kept: String?) {
         val p = JSONObject().put("host", s.host).put("port", s.port.toString())
@@ -122,7 +178,7 @@ object Servers {
         p.put("pass", plain ?: kept.orEmpty())
         Engine.call(
             "config/create",
-            JSONObject().put("name", name).put("type", s.type.name.lowercase()).put("parameters", p)
+            JSONObject().put("name", name).put("type", s.type.kind).put("parameters", p)
                 .put("opt", JSONObject().put("nonInteractive", true).put(if (plain != null) "obscure" else "noObscure", true)),
         )
     }
@@ -214,6 +270,17 @@ class NetDrive(private val server: Server, name: String = server.id) : Rclone(),
         /** Sin punto delante: algunos servidores FTP ocultan esos nombres y no se podrían comprobar. */
         const val PART = "docfiles-parte-"
     }
+}
+
+/** Google Drive o kDrive. */
+class CloudDrive(private val server: Server, private val name: String = server.id) : HashedDrive() {
+    override val fs = "$name:"
+    override val label get() = server.label
+    override val hashName = if (server.type == Server.Type.GDRIVE) "md5" else "xxh3"
+    override val googleDocs get() = server.type == Server.Type.GDRIVE
+
+    override fun account(): String =
+        if (Engine.call("config/get", JSONObject().put("name", name)).optString("token").isEmpty()) "" else server.id
 }
 
 class NetDisk(server: Server) : Disk {

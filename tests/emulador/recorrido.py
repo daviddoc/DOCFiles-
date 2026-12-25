@@ -305,14 +305,28 @@ def _():
     ok("busca en las subcarpetas", find("cinco.md"))
 
 
-@step("crear")
-def _():
+def new(text):
     pruebas()
     tap("Crear")
-    tap("Carpeta", last=True)
-    write("nueva")
+    write(text)
+
+
+@step("crear")
+def _():
+    new("nueva/")
+    shot("crear-carpeta")
     tap("Crear", last=True)
-    ok("crea una carpeta", until(lambda: exists("nueva")))
+    ok("crea una carpeta con la barra final", until(lambda: sh(f"[ -d {BASE}/nueva ] && echo si") == "si"))
+    new("ruta/dentro/tres.md")
+    shot("crear-ruta")
+    tap("Crear", last=True)
+    ok("crea la ruta entera y el archivo", until(lambda: exists("ruta/dentro/tres.md")))
+    for name in ("acta.docx", "notas.xlsx", "charla.pptx"):
+        new(name)
+        tap("Crear", last=True)
+        ok(f"crea {name}", until(lambda: exists(name)) and "[Content_Types].xml" in sh(f"unzip -l {BASE}/{name}"))
+    new("viejo.doc")
+    ok("avisa del formato antiguo", find("Usa .docx", part=True))
 
 
 @step("aplicaciones")
@@ -358,6 +372,7 @@ def add(kind, port="", folder=""):
     home()
     tap("Barra lateral")
     tap("Añadir conexión")
+    tap("Equipo de la red (SMB o FTP)")
     time.sleep(1)
     tap(kind, last=True)
     for hint, text in [("Servidor: nombre o dirección", "10.0.2.2" + port + folder), ("Usuario (vacío: invitado)", "prueba"),
@@ -393,6 +408,7 @@ def _():
     home()
     tap("Barra lateral")
     tap("Añadir conexión")
+    tap("Equipo de la red (SMB o FTP)")
     ok("encuentra equipos en la red", find("10.0.2.2", part=True, wait=60))
 
 
@@ -526,6 +542,39 @@ def _():
 @step("barra-con-servidores")
 def _():
     tap("Barra lateral")
+
+
+def cloud(kind, page):
+    sh("echo '_ --disable-fre --no-default-browser-check --no-first-run' > /data/local/tmp/chrome-command-line")
+    sh("am set-debug-app --persistent com.android.chrome")
+    home()
+    tap("Barra lateral")
+    tap("Añadir conexión")
+    tap(kind)
+    shot("formulario-" + kind.replace(" ", ""))
+    tap("Iniciar sesión")
+    chrome = until(lambda: "chrome" in sh("dumpsys activity activities | grep -m1 ResumedActivity"), 40)
+    ok(f"{kind}: abre el navegador", chrome)
+    time.sleep(12)
+    shot("acceso-" + kind.replace(" ", ""))
+    seen = " ".join(x["text"] for x in nodes())
+    ok(f"{kind}: llega a su página de acceso", any(p in seen.lower() for p in page), seen[:400])
+    sh(f"am start -n {APP}/.MainActivity")
+    tap("Cancelar", wait=20)
+    ok(f"{kind}: se puede cancelar", find("Has cancelado", part=True, wait=20))
+    home()
+    tap("Barra lateral")
+    ok(f"{kind}: cancelar no deja una conexión a medias", find(kind, wait=2) is None)
+
+
+@step("google-drive")
+def _():
+    cloud("Google Drive", ["accounts.google.com", "sign in", "email or phone"])
+
+
+@step("kdrive")
+def _():
+    cloud("kDrive", ["infomaniak"])
 
 
 @step("tableta-apaisada")

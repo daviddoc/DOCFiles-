@@ -1,6 +1,8 @@
 package es.doc.docfilesplus
 
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.util.UUID
 
@@ -8,6 +10,9 @@ import java.util.UUID
 abstract class Rclone {
     /** Nombre del sitio en Rclone, con la carpeta de la que parten las rutas. */
     abstract val fs: String
+
+    /** Puede haber documentos de Google, que no son archivos. */
+    protected open val googleDocs get() = false
 
     fun list(path: String): List<RemoteItem> {
         val opt = JSONObject().put("noMimeType", true)
@@ -23,6 +28,7 @@ abstract class Rclone {
                 isDir = item.getBoolean("IsDir"),
                 size = item.optLong("Size", -1),
                 modified = item.optString("ModTime").takeUnless { it.startsWith("0001") }.orEmpty(),
+                link = if (googleDocs && !item.getBoolean("IsDir") && item.optLong("Size", -1) < 0) "https://drive.google.com/open?id=${item.optString("ID")}" else "",
             )
         }
     }
@@ -100,5 +106,100 @@ abstract class Rclone {
             }
             watch.check()
         }
+    }
+}
+
+/** Nubes que dan la huella de cada archivo: se comprueba lo subido sin volver a descargarlo. */
+abstract class HashedDrive : Rclone(), Remote {
+    /** Nombre de la huella en Rclone. */
+    protected abstract val hashName: String
+
+    override fun stat(path: String): RemoteState? {
+        val state = state(fs, path) ?: return null
+        if (state.size < 0) throw EngineException("«${Paths.name(path)}» es un documento de Google: se abre y se edita en su app")
+        // kDrive no la da de lo que se subió por partes: se calcula leyéndolo.
+        return if (state.hash.isEmpty()) state.copy(hash = read(path)) else state
+    }
+
+    private fun read(path: String): String = Engine.call(
+        "operations/hashsumfile",
+        JSONObject().put("fs", fs).put("remote", path).put("hashType", hashName).put("download", true).put("_group", GROUP),
+    ).getString("hash")
+
+    /** Un documento de Google no tiene tamaño. */
+    fun isConverted(path: String) = googleDocs && (state(fs, path)?.size ?: 0) < 0
+
+    override fun hash(file: File): String =
+        state(file.parent!!, file.name)?.hash ?: throw EngineException("Falta la copia en el móvil")
+
+    private fun state(fs: String, path: String): RemoteState? {
+        val opt = JSONObject()
+            .put("filesOnly", true)
+            .put("noModTime", true)
+            .put("noMimeType", true)
+            .put("showHash", true)
+            .put("hashTypes", JSONArray().put(hashName))
+        val out = Engine.call(
+            "operations/stat",
+            JSONObject().put("fs", fs).put("remote", path).put("opt", opt),
+        )
+        if (!out.has("item")) throw EngineException("Respuesta inesperada al consultar el archivo")
+        if (out.isNull("item")) return null
+        val item = out.getJSONObject("item")
+        val size = item.getLong("Size")
+        // De un archivo vacío puede no haber huella. Todos son iguales, así que no hace falta.
+        return RemoteState(if (size == 0L) "vacio" else item.optJSONObject("Hashes")?.optString(hashName).orEmpty(), size)
+    }
+
+    override fun download(path: String, target: File) = copy(fs, path, target.parent!!, target.name)
+    override fun upload(source: File, path: String) = copy(source.parent!!, source.name, fs, path)
+}
+
+/** Asistente de conexión de Rclone para las nubes, que se autorizan en el navegador. */
+object Login {
+    /** Se detiene mientras la persona inicia sesión; [authUrl] da entonces la dirección que hay que abrir. */
+    fun run(name: String, type: String, parameters: JSONObject, choose: (title: String, options: List<Choice>) -> String) {
+        fun step(method: String, opt: JSONObject) = Engine.call(
+            method,
+            JSONObject().put("name", name).put("type", type).put("opt", opt)
+                .put("parameters", JSONObject(parameters.toString()).put("config_is_local", "true")),
+        )
+        var state = step("config/create", JSONObject().put("nonInteractive", true))
+        var count = 0
+        while (state.optString("State").isNotEmpty()) {
+            if (++count > 20) throw EngineException("El asistente de conexión no termina")
+            state.optString("Error").takeIf { it.isNotEmpty() }?.let { throw EngineException(it) }
+            val option = state.optJSONObject("Option") ?: throw EngineException("Respuesta inesperada del asistente de conexión")
+            state = step(
+                "config/update",
+                JSONObject().put("nonInteractive", true).put("continue", true)
+                    .put("state", state.getString("State")).put("result", answer(option, choose)),
+            )
+        }
+    }
+
+    private fun answer(option: JSONObject, choose: (String, List<Choice>) -> String): String {
+        val examples = option.optJSONArray("Examples") ?: JSONArray()
+        val choices = (0 until examples.length()).map {
+            val item = examples.getJSONObject(it)
+            Choice(item.getString("Value"), item.optString("Help").ifBlank { item.getString("Value") })
+        }
+        return when (option.getString("Name")) {
+            "config_driveid" -> choices.singleOrNull()?.value ?: choose("Elige la biblioteca", choices)
+            "config_drive_ok", "config_is_local" -> "true"
+            // Google: seguir con el identificador de Rclone, y la unidad de la persona, no una compartida.
+            "config_shared_client_id" -> "true"
+            "config_change_team_drive" -> "false"
+            // Solo aparece al guardar una sesión recién iniciada.
+            "config_refresh_token" -> "false"
+            else -> throw EngineException("Pregunta no prevista: ${option.getString("Name")}")
+        }
+    }
+
+    /** Dirección local de inicio de sesión, o null si aún no está lista. */
+    fun authUrl(): String? = Engine.call("config/oauthstatus").optString("authUrl").takeIf { it.isNotEmpty() }
+
+    fun cancel() {
+        runCatching { Engine.call("config/oauthstop") }
     }
 }

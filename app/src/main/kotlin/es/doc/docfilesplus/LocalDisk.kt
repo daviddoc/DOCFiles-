@@ -18,6 +18,9 @@ class Watch {
     @Volatile var bytes = 0L
         private set
 
+    /** Después de copiar se quitará el original: lo que no quede igual no se puede dar por copiado. */
+    @Volatile var moving = false
+
     /** Lo que hay que hacer para cortar una operación que no pasa por aquí. */
     @Volatile var onCancel: () -> Unit = {}
 

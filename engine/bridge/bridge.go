@@ -1,6 +1,6 @@
 // Package bridge conecta DOCFiles+ con Rclone.
 //
-// Solo incluye los servicios previstos: almacenamiento local, OneDrive, SMB y FTP.
+// Solo incluye los servicios previstos: almacenamiento local, OneDrive, Google Drive, kDrive, SMB y FTP.
 package bridge
 
 import (
@@ -18,7 +18,9 @@ import (
 	"github.com/rclone/rclone/lib/oauthutil"
 	"github.com/rclone/rclone/librclone/librclone"
 
+	_ "github.com/rclone/rclone/backend/drive"
 	_ "github.com/rclone/rclone/backend/ftp"
+	_ "github.com/rclone/rclone/backend/kdrive"
 	_ "github.com/rclone/rclone/backend/local"
 	_ "github.com/rclone/rclone/backend/onedrive"
 	_ "github.com/rclone/rclone/backend/smb"

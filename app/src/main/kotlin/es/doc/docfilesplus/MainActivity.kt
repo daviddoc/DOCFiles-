@@ -271,7 +271,8 @@ class MainActivity : Activity() {
 
     private fun render() {
         if (isDestroyed) return
-        val connected = isReady(Browser.path)
+        // Mientras se inicia sesión en una nube, la pantalla explica qué hacer.
+        val connected = isReady(Browser.path) && !Session.connecting
         val s = Browser.selection.takeIf { inSelection() }
         val items = if (connected) Browser.visible() else emptyList()
 
@@ -392,12 +393,12 @@ class MainActivity : Activity() {
         }
 
         val message: Pair<String, Pair<String, () -> Unit>?>? = when {
+            Session.connecting ->
+                "Inicia sesión en el navegador y vuelve aquí.\n\nSi te piden la aprobación de un administrador, vuelve y pulsa Cancelar." to
+                    ("Cancelar" to { Session.cancelConnect() })
             Disks.find(Browser.path) == null -> "Ese almacenamiento no está conectado" to ("Ir a la carpeta de inicio" to { Browser.go(Prefs.startFolder) })
             !Disks.isRemote(Browser.path) && !connected ->
                 "Para ver los archivos de este dispositivo, Android pide que se lo permitas a DOCFiles+." to ("Dar permiso" to ::askAccess)
-            Disks.isCloud(Browser.path) && Session.connecting ->
-                "Inicia sesión en el navegador y vuelve aquí.\n\nSi Microsoft pide la aprobación de un administrador, vuelve y pulsa Cancelar." to
-                    ("Cancelar" to { Session.cancelConnect() })
             !connected && Session.busy != null -> null
             Disks.isRemote(Browser.path) && !Session.started -> "El motor no ha arrancado" to ("Reintentar" to { Session.start(this) })
             !connected -> "Conecta tu OneDrive para empezar" to ("Conectar" to { Session.connect(this) })
@@ -518,7 +519,7 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(0, dp(52), 1f))
         }
         if (s == null) {
-            add(R.drawable.ic_plus, "Crear") { createMenu(it) }
+            add(R.drawable.ic_plus, "Crear") { askNew() }
             add(R.drawable.ic_filter, "Filtrar y buscar") { Browser.openFilter() }
             add(R.drawable.ic_sort, "Ordenar") { sortMenu(it) }
             add(R.drawable.ic_all, "Seleccionar todo") { Browser.select(Browser.visible()) }
@@ -590,6 +591,7 @@ class MainActivity : Activity() {
                 state == SyncState.UPLOADING -> "Subiendo"
                 state != null -> "Sin subir"
                 Browser.found != null -> Disks.show(Paths.parent(item.path))
+                item.link.isNotEmpty() -> "Documento de Google"
                 pinned -> "Fijado"
                 else -> ""
             }
@@ -667,6 +669,15 @@ class MainActivity : Activity() {
 
     private fun activate(item: RemoteItem) {
         if (item.isDir) return Browser.go(item.path)
+        if (item.link.isNotEmpty()) {
+            // Un documento de Google no es un archivo: lo abre su app o, si no está, el navegador.
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.link)))
+            } catch (e: ActivityNotFoundException) {
+                show("No hay con qué abrirlo", "Es un documento de Google. Instala su app o un navegador.")
+            }
+            return
+        }
         if (Archives.canExtract(item.name)) {
             AlertDialog.Builder(this).setTitle(item.name)
                 .setItems(arrayOf("Extraer aquí", "Abrir con otra app")) { _, which ->
@@ -732,14 +743,6 @@ class MainActivity : Activity() {
             show()
         }
     }
-
-    private fun createMenu(anchor: View) = menu(
-        anchor,
-        "Carpeta" to { askNew("Carpeta nueva", "", true) },
-        "Documento .md" to { askNew("Documento nuevo", ".md", false) },
-        "Texto .txt" to { askNew("Texto nuevo", ".txt", false) },
-        "Otro archivo…" to { askNew("Archivo nuevo", "", false) },
-    )
 
     private fun sortMenu(anchor: View) {
         fun option(sort: Prefs.Sort, label: String, up: String, down: String) =
@@ -829,7 +832,7 @@ class MainActivity : Activity() {
     /** En SMB y FTP no hay papelera, así que se pregunta antes. */
     private fun askDelete() {
         val items = selected()
-        if (items.none { Disks.isNet(it.path) }) return Browser.delete(this)
+        if (items.all { Disks.hasTrash(it.path) }) return Browser.delete(this)
         val place = Disks.find(items[0].path)?.label
         AlertDialog.Builder(this)
             .setTitle("¿Borrar para siempre?")
@@ -925,9 +928,12 @@ class MainActivity : Activity() {
         if (Browser.tabs.size == 1) null else "Cerrar" to { Browser.closeTab(index) },
     )
 
-    private fun askNew(heading: String, suffix: String, isDir: Boolean) = askName(heading, suffix, 0, "Crear") { typed ->
-        val name = if (suffix.isNotEmpty() && Paths.extension(typed).isEmpty()) typed + suffix else typed
-        Browser.create(this, name, isDir) { openFile(it) }
+    /** Como en DOCFiles: la extensión decide el archivo, la barra final hace una carpeta y se admiten rutas. */
+    private fun askNew() {
+        val says = Ui.text(this, Create.describe(""), 14f, Ui.DIM).apply { setPadding(dp(4), dp(8), dp(4), 0); minLines = 2 }
+        askName("Crear aquí", "", 0, "Crear", Create::problem, says, { says.text = Create.describe(it) }) { text ->
+            Browser.create(this, text) { openFile(it) }
+        }
     }
 
     private fun askRename(item: RemoteItem) {
@@ -938,24 +944,34 @@ class MainActivity : Activity() {
     }
 
     /** Pide un nombre y no se cierra hasta que vale. [marked] son las letras que salen elegidas. */
-    private fun askName(heading: String, start: String, marked: Int, action: String, done: (String) -> Unit) {
+    private fun askName(
+        heading: String, start: String, marked: Int, action: String, check: (String) -> String? = Paths::problem,
+        below: View? = null, typing: (String) -> Unit = {}, done: (String) -> Unit,
+    ) {
         val field = EditText(this).apply {
             setText(start)
             isSingleLine = true
             typeface = mono
             textSize = 16f
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setSelection(0, marked)
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable) = typing(s.toString())
+            })
         }
-        val box = FrameLayout(this).apply {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
             addView(field)
+            below?.let(::addView)
         }
         val dialog = AlertDialog.Builder(this).setTitle(heading).setView(box)
             .setPositiveButton(action, null).setNegativeButton("Cancelar", null).create()
         fun accept() {
             val name = field.text.toString().trim()
-            val problem = if (name.startsWith(".") && name == start) "Escribe un nombre" else Paths.problem(name)
+            val problem = check(name)
             if (problem != null) {
                 field.error = problem
                 return
@@ -1064,16 +1080,23 @@ class MainActivity : Activity() {
         sidebar = null
     }
 
-    private fun editServer(id: String?) {
+    private fun addServer() {
+        AlertDialog.Builder(this).setTitle("Añadir conexión")
+            .setItems(arrayOf("Equipo de la red (SMB o FTP)", "Google Drive", "kDrive")) { _, which ->
+                editServer(null, listOf(Server.Type.SMB, Server.Type.GDRIVE, Server.Type.KDRIVE)[which])
+            }.show()
+    }
+
+    private fun editServer(id: String?, type: Server.Type = Server.Type.SMB) {
         closeSidebar()
-        startActivity(Intent(this, ServerActivity::class.java).putExtra(ServerActivity.EXTRA_ID, id))
+        startActivity(Intent(this, ServerActivity::class.java).putExtra(ServerActivity.EXTRA_ID, id).putExtra(ServerActivity.EXTRA_TYPE, type.name))
     }
 
     private fun removeServer(server: Server) {
         val app = applicationContext
         AlertDialog.Builder(this)
             .setTitle("¿Quitar «${server.label}»?")
-            .setMessage("Se borran de este dispositivo la conexión y su contraseña. Los archivos del servidor no cambian.")
+            .setMessage("Se borran de este dispositivo la conexión y su contraseña o su sesión. Tus archivos no cambian.")
             .setPositiveButton("Quitar") { _, _ ->
                 Session.run("Quitando la conexión…", { Servers.delete(app, server.id) }) { Browser.forgetPlace(server.id) }
             }
@@ -1156,14 +1179,14 @@ class MainActivity : Activity() {
             }
             column.addView(Ui.row(this, R.drawable.ic_cloud, "OneDrive", if (Session.connected) "" else "Sin conectar") { go("${Disks.CLOUD}:") })
             for (server in Servers.list) {
-                val row = Ui.row(this, R.drawable.ic_server, server.label, server.type.name) { go("${server.id}:") }
+                val row = Ui.row(this, if (server.type.cloud) R.drawable.ic_cloud else R.drawable.ic_server, server.label, server.type.title.takeIf { it != server.label }.orEmpty()) { go("${server.id}:") }
                 row.setOnLongClickListener {
                     menu(it, "Editar" to { editServer(server.id) }, "Quitar" to { removeServer(server) })
                     true
                 }
                 column.addView(row)
             }
-            column.addView(Ui.row(this, R.drawable.ic_plus, "Añadir conexión") { editServer(null) })
+            column.addView(Ui.row(this, R.drawable.ic_plus, "Añadir conexión") { addServer() })
             column.addView(Ui.line(this))
         }
         column.addView(Ui.row(this, R.drawable.ic_apps, "Aplicaciones") {
@@ -1210,6 +1233,15 @@ class MainActivity : Activity() {
     private fun showQuestion(question: Session.Question) {
         if (shownQuestion === question) return
         shownQuestion = question
+        if (question.options.isEmpty()) {
+            val field = EditText(this).apply { isSingleLine = true; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI }
+            AlertDialog.Builder(this).setTitle("Falta un dato").setMessage(question.title).setView(form(field))
+                .setPositiveButton("Continuar") { _, _ -> question.answer(field.text.toString()) }
+                .setNegativeButton("Cancelar") { _, _ -> question.cancel() }
+                .setOnCancelListener { question.cancel() }
+                .show()
+            return
+        }
         AlertDialog.Builder(this)
             .setTitle(question.title)
             .setItems(question.options.map { it.label }.toTypedArray()) { _, which ->

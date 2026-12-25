@@ -111,6 +111,23 @@ fun filesTests() {
         }
         check(d.listFiles()!!.isEmpty()) { "quedan temporales" }
     }
+    test("crear: rutas, carpetas y contenido según la extensión") { d ->
+        val disk = LocalDisk("movil", "Móvil", d); val temp = File(d, "t")
+        fun new(s: String, at: String = "") = Create.run(disk, at, s, temp)
+        val m = new("uno/dos/tres.md")
+        check(m.first == "uno" && m.target == "uno/dos/tres.md" && !m.isDir && File(d, m.target).length() == 0L)
+        check(new("UNO/dos/x/").let { it.first == "uno/dos/x" && it.isDir } && File(d, "uno/dos/x").isDirectory)
+        check(new("a.json", "uno").target == "uno/a.json" && File(d, "uno/a.json").readText().trim() == "{}")
+        check(new("solo").let { !it.isDir && File(d, "solo").isFile }); new(" b\\\\ c.txt ".replace("\\\\", "\\")); check(File(d, "b/c.txt").isFile)
+        for (bad in listOf("", " ", "/", "/a", "a//b", "../x", "a/../b", "uno/", "UNO/dos/tres.md", "solo/x.txt", "viejo.doc", "a:b", "x/")) if (bad != "x/") check(fails { new(bad) } != null) { bad }
+        new("p.html"); check("<title>p</title>" in File(d, "p.html").readText())
+        check(!temp.exists() && d.walk().none { it.name.startsWith(LocalDisk.PART) })
+        check(Create.describe("uno/dos/acta.docx") == "uno / dos / Documento de Word «acta.docx»" && Create.describe("x/") == "Carpeta «x»")
+        System.getenv("MUESTRAS")?.let { out -> for (e in listOf("docx", "xlsx", "pptx", "html")) File(out, "nuevo.$e").writeBytes(Create.content("nuevo.$e")) }
+        val cloud = Cloud().apply { folders += "T" }; cloud.left = 2
+        check(fails { Create.run(cloud, "T", "a/b/c.md", temp) } != null && cloud.folders == sortedSetOf("", "T")) { "si falla, no deja carpetas a medias" }
+        cloud.left = 99; check(Create.run(cloud, "T", "a/b/c.md", temp).first == "T/a" && "T/a/b/c.md" in cloud.files)
+    }
     test("renombrado masivo") {
         val now = LocalDateTime.of(2026, 12, 25, 10, 0)
         fun items(vararg n: String) = n.map { RemoteItem(it, "movil:F/$it", false, 1, "2026-01-02T12:00:00Z") }

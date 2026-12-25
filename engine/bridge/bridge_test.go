@@ -142,6 +142,27 @@ func TestEngine(t *testing.T) {
 		t.Fatalf("huella %v, se esperaba %s", sum, want)
 	}
 
+	// Las huellas que comparan OneDrive, Google Drive y kDrive.
+	for _, kind := range []string{"quickxor", "md5", "xxh3"} {
+		item := call(t, "operations/stat", map[string]any{"fs": dst, "remote": "final.txt",
+			"opt": map[string]any{"filesOnly": true, "showHash": true, "hashTypes": []string{kind}}})["item"].(map[string]any)
+		h, _ := item["Hashes"].(map[string]any)[kind].(string)
+		read := call(t, "operations/hashsumfile", map[string]any{"fs": dst, "remote": "final.txt", "hashType": kind, "download": true})["hash"]
+		if h == "" || h != read {
+			t.Fatalf("huella %s: %q y %q", kind, h, read)
+		}
+	}
+
+	// Lo que contesta la app al asistente de cada nube, hasta que toca abrir el navegador.
+	for kind, name := range map[string]string{"drive": "config_shared_client_id"} {
+		out := call(t, "config/create", map[string]any{"name": "nube-" + kind, "type": kind,
+			"parameters": map[string]any{"config_is_local": "true"}, "opt": map[string]any{"nonInteractive": true}})
+		option, _ := out["Option"].(map[string]any)
+		if option["Name"] != name {
+			t.Fatalf("%s pregunta %v", kind, option["Name"])
+		}
+	}
+
 	// La configuración debe quedar cifrada.
 	call(t, "config/create", map[string]any{
 		"name": "secreto", "type": "ftp",

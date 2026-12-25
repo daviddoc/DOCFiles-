@@ -2,7 +2,7 @@
 
 Gestor de archivos para Android con SMB, FTP y OneDrive. Su requisito principal es que ningún cambio se pierda sin aviso.
 
-**Estado: 1.2, OneDrive, SMB, FTP y almacenamiento del dispositivo.** Es reciente: pruébala antes con archivos de los que tengas copia.
+**Estado: 1.2, OneDrive, Google Drive, kDrive, SMB, FTP y almacenamiento del dispositivo.** Es reciente: pruébala antes con archivos de los que tengas copia.
 
 ## Qué hace
 
@@ -12,7 +12,8 @@ Gestor de archivos para Android con SMB, FTP y OneDrive. Su requisito principal 
 - Filtra al escribir y, con Intro, busca en las subcarpetas.
 - Busca en la red equipos con SMB o FTP. En FTP usa la conexión cifrada si el servidor la ofrece y, si no, avisa.
 - Copia y mueve entre el móvil, sus tarjetas, OneDrive y los servidores. Al mover, el original solo se quita cuando la copia está comprobada.
-- Crea, copia, mueve, cambia el nombre y borra. Nunca sobrescribe: si hay algo con el mismo nombre, pregunta.
+- Crea al escribir el nombre: `acta.docx`, `carpeta/` o `uno/dos/tres.md`, con las carpetas que falten. Word, Excel, PowerPoint, HTML y JSON salen listos para abrirse.
+- Copia, mueve, cambia el nombre y borra. Nunca sobrescribe: si hay algo con el mismo nombre, pregunta.
 - Edita con cualquier app, también Word, Excel y PowerPoint actuales, y recuerda cuál usas para cada tipo.
 - Comprime en ZIP y 7Z, con contraseña si quieres, y extrae también RAR, TAR y otros.
 - Cambia muchos nombres de una vez y enseña antes cómo quedarán.
@@ -21,7 +22,7 @@ Gestor de archivos para Android con SMB, FTP y OneDrive. Su requisito principal 
 
 En OneDrive se abren solo para leer las imágenes, el audio, los vídeos, los comprimidos, HTML y los formatos antiguos de Office. OneDrive puede cambiar estos dos últimos al recibirlos, y no hay forma segura de comprobarlos.
 
-Lo borrado de OneDrive va a su papelera. Lo borrado del dispositivo se guarda 30 días en la papelera de la app, una carpeta oculta del mismo almacenamiento. SMB y FTP no tienen papelera: ahí pregunta antes de borrar.
+Lo borrado de una nube va a la papelera de esa nube. Lo borrado del dispositivo se guarda 30 días en la papelera de la app, una carpeta oculta del mismo almacenamiento. SMB y FTP no tienen papelera: ahí pregunta antes de borrar.
 
 ## Cómo protege los cambios
 
@@ -33,13 +34,15 @@ Lo borrado de OneDrive va a su papelera. Lo borrado del dispositivo se guarda 30
 5. No se puede mover, renombrar ni borrar algo que tenga cambios sin subir.
 6. Las copias ya subidas se borran del móvil tras 7 días sin uso. Las que tienen cambios, nunca.
 
+Los documentos propios de Google no son archivos: se abren en su app. Fuera de Google Drive se copian convertidos a Word, Excel o PowerPoint, y no se pueden mover.
+
 Desinstalar la app o borrar sus datos sí elimina lo que no se haya subido.
 
 ## Estructura
 
 | Carpeta | Contenido |
 |---|---|
-| `engine/` | Puente en Go con Rclone 1.76.1: almacenamiento local, OneDrive, SMB y FTP |
+| `engine/` | Puente en Go con Rclone 1.76.1: almacenamiento local, OneDrive, Google Drive, kDrive, SMB y FTP |
 | `app/` | App en Kotlin. Solo añade bibliotecas para los comprimidos |
 | `tests/` | Pruebas de subidas y copias con cortes simulados, y recorrido por la app en un emulador |
 
@@ -55,7 +58,7 @@ La clave de firma está en el repositorio, así que la firma no demuestra quién
 
 - Los permisos de archivos y de ver las aplicaciones instaladas se usan solo dentro de la app.
 - La sesión y las contraseñas de los servidores se guardan solo en el dispositivo, cifradas, y quedan fuera de las copias de seguridad.
-- La app habla directamente con Microsoft. No tiene servidores propios ni estadísticas.
+- La app habla directamente con cada servicio. No tiene servidores propios ni estadísticas.
 - Usa el identificador que Rclone comparte entre sus usuarios. Una organización puede bloquearlo.
 
 ## Licencia

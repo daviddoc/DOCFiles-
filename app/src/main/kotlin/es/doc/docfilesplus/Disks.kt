@@ -10,28 +10,27 @@ import java.io.File
 import java.io.IOException
 import java.util.UUID
 
-/** OneDrive como un sitio más. Solo da por copiado lo que ha comprobado. */
-object CloudDisk : Disk {
-    override val id = "onedrive"
-    override val label = "OneDrive"
+/** Una nube como un sitio más. Solo da por copiado lo que ha comprobado. */
+open class CloudStore(override val id: String, override val label: String, private val drive: HashedDrive) : Disk {
 
-    override fun list(path: String) = OneDrive.list(path).map { it.copy(path = "$id:${it.path}") }
-    override fun makeFolder(path: String) = OneDrive.makeFolder(path)
+    override fun list(path: String) = drive.list(path).map { it.copy(path = "$id:${it.path}") }
+    override fun makeFolder(path: String) = drive.makeFolder(path)
     override fun duplicate(path: String, isDir: Boolean, to: String, watch: Watch) {
         watch.check()
-        OneDrive.duplicate(path, isDir, to)
+        drive.duplicate(path, isDir, to)
     }
-    override fun move(path: String, isDir: Boolean, to: String) = OneDrive.move(path, isDir, to)
-    override fun remove(path: String, isDir: Boolean) = OneDrive.remove(path, isDir)
+    override fun move(path: String, isDir: Boolean, to: String) = drive.move(path, isDir, to)
+    override fun remove(path: String, isDir: Boolean) = drive.remove(path, isDir)
 
     override fun fetch(path: String, to: File, watch: Watch) {
         if (to.exists()) throw IOException("Ya existe «${to.name}»")
-        val state = OneDrive.stat(path) ?: throw IOException("«${Paths.name(path)}» ya no está en OneDrive")
+        if (drive.isConverted(path)) return convert(path, to, watch)
+        val state = drive.stat(path) ?: throw IOException("«${Paths.name(path)}» ya no está en $label")
         to.parentFile?.mkdirs()
         val part = File(to.parentFile, "${LocalDisk.PART}${UUID.randomUUID()}")
         try {
-            Rclone.cancellable(watch) { OneDrive.download(path, part) }
-            if (part.length() != state.size || OneDrive.hash(part) != state.hash) {
+            Rclone.cancellable(watch) { drive.download(path, part) }
+            if (part.length() != state.size || drive.hash(part) != state.hash) {
                 throw IOException("«${to.name}» no ha llegado bien. Inténtalo de nuevo.")
             }
             if (!part.renameTo(to)) throw IOException("No se ha podido crear «${to.name}»")
@@ -41,19 +40,31 @@ object CloudDisk : Disk {
         }
     }
 
+    /** Un documento de Google se copia convertido a Word, Excel o PowerPoint. El original no se puede quitar. */
+    private fun convert(path: String, to: File, watch: Watch) {
+        if (watch.moving) throw IOException("«${Paths.name(path)}» es un documento de Google. Fuera de su nube se puede copiar, pero no mover.")
+        to.parentFile?.mkdirs()
+        Rclone.cancellable(watch) { drive.download(path, to) }
+        if (to.length() == 0L) {
+            to.delete()
+            throw IOException("Google no ha entregado «${Paths.name(path)}»")
+        }
+    }
+
     override fun store(from: File, to: String, watch: Watch) {
         val modified = from.lastModified()
-        val sent = RemoteState(OneDrive.hash(from), from.length())
-        Rclone.cancellable(watch) { OneDrive.upload(from, to) }
-        val there = OneDrive.stat(to)
+        val sent = RemoteState(drive.hash(from), from.length())
+        Rclone.cancellable(watch) { drive.upload(from, to) }
+        val there = drive.stat(to)
         val same = there == sent || there != null && there.size > 0 && when {
+            id != Disks.CLOUD -> false
             // OneDrive retoca estos formatos: en los nuevos se compara el contenido; en los demás no se puede.
             Office.isModern(to) -> sameDocument(from, to)
             Office.isReadOnly(to) -> true
             else -> false
         }
         if (!same || from.lastModified() != modified || from.length() != sent.size) {
-            throw IOException("«${Paths.name(to)}» no ha llegado bien a OneDrive. El original sigue en su sitio.")
+            throw IOException("«${Paths.name(to)}» no ha llegado bien a $label. El original sigue en su sitio.")
         }
         watch.step(sent.size)
     }
@@ -61,13 +72,15 @@ object CloudDisk : Disk {
     private fun sameDocument(from: File, to: String): Boolean {
         val back = File.createTempFile("comprobar", null)
         try {
-            OneDrive.download(to, back)
+            drive.download(to, back)
             return Office.sameContent(from, back)
         } finally {
             back.delete()
         }
     }
 }
+
+object CloudDisk : CloudStore("onedrive", "OneDrive", OneDrive)
 
 /** Los sitios que hay ahora mismo: OneDrive, el dispositivo, sus tarjetas y los servidores. */
 object Disks {
@@ -94,11 +107,14 @@ object Disks {
         if (found.map { it.id to it.root } != local.map { it.id to it.root }) local = found.sortedBy { it.id != LOCAL }
     }
 
-    fun find(path: String): Disk? = Paths.place(path).let { id -> if (id == CLOUD) CloudDisk else local.firstOrNull { it.id == id } ?: Servers.find(id)?.let(::NetDisk) }
+    fun find(path: String): Disk? = Paths.place(path).let { id -> if (id == CLOUD) CloudDisk else local.firstOrNull { it.id == id } ?: Servers.find(id)?.let(Servers::disk) }
     fun of(path: String): Disk = find(path) ?: throw IOException("Ese almacenamiento no está conectado")
 
     fun isCloud(path: String) = Paths.place(path) == CLOUD
     fun isNet(path: String) = Servers.isServer(Paths.place(path))
+
+    /** SMB y FTP borran para siempre. Las nubes tienen su papelera. */
+    fun hasTrash(path: String) = !isNet(path) || Servers.find(Paths.place(path))?.type?.cloud == true
 
     /** No está en el dispositivo: para editarlo hace falta una copia de trabajo. */
     fun isRemote(path: String) = isCloud(path) || isNet(path)

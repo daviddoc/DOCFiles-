@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import org.json.JSONObject
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
@@ -75,7 +76,18 @@ object Session {
     }
 
     fun connect(context: Context) {
-        if (connecting || connected || busy != null) return
+        if (!connected) login(context, { OneDrive.connect(::ask) }) { connected = true }
+    }
+
+    /** Añade una nube, o vuelve a iniciar sesión en ella. */
+    fun connect(context: Context, server: Server, parameters: JSONObject) =
+        login(context, { Servers.login(server, parameters, ::ask) }) { Browser.go("${server.id}:") }
+
+    private fun login(context: Context, work: () -> Unit, done: () -> Unit) {
+        if (connecting || busy != null) {
+            message = "Espera un momento" to (if (connecting) "Ya hay un inicio de sesión en marcha." else "La app está ocupada. Inténtalo de nuevo en unos segundos.")
+            return changed()
+        }
         val app = context.applicationContext
         connecting = true
         authUrl = null
@@ -84,7 +96,7 @@ object Session {
 
         thread(name = "login-url") {
             while (connecting) {
-                val url = runCatching { OneDrive.authUrl() }.getOrNull()
+                val url = runCatching { Login.authUrl() }.getOrNull()
                 if (url != null) {
                     main.post {
                         if (connecting) {
@@ -98,14 +110,17 @@ object Session {
             }
         }
         thread(name = "login") {
-            val result = runCatching { OneDrive.connect(::ask) }
+            val result = runCatching {
+                Engine.start(app)
+                work()
+            }
             main.post {
                 connecting = false
                 authUrl = null
                 question = null
                 LoginService.stop()
                 result.onSuccess {
-                    connected = true
+                    done()
                     Browser.reload()
                 }.onFailure { message = "No se ha podido conectar" to explain(it) }
                 changed()
@@ -115,7 +130,7 @@ object Session {
 
     fun cancelConnect() {
         question?.cancel()
-        thread { OneDrive.cancelConnect() }
+        thread { Login.cancel() }
     }
 
     fun authUrlOpened() {
@@ -169,6 +184,10 @@ object Session {
                 "Puede que tu organización exija la aprobación de un administrador.\n\n"
             listOf("logon", "LOGON_FAILURE", "530 ", "user name or authentication").any { it in detail } ->
                 "El servidor no acepta el usuario o la contraseña.\n\n"
+            listOf("invalid_grant", "invalid_token", "token expired", "couldn't fetch token").any { it in detail } ->
+                "La sesión ha caducado. En la barra lateral, mantén pulsada la conexión y vuelve a iniciar sesión.\n\n"
+            listOf("rateLimitExceeded", "Quota exceeded", "RATE_LIMIT").any { it in detail } ->
+                "Google está limitando las peticiones. Prueba más tarde. Si se repite, pon tu propio identificador: mantén pulsada la conexión en la barra lateral y elige «Editar».\n\n"
             "address already in use" in detail ->
                 "Otra app, quizá RSAF, está usando la conexión local. Deténla y repite.\n\n"
             else -> ""

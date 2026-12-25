@@ -7,6 +7,8 @@ data class RemoteItem(
     val isDir: Boolean,
     val size: Long,
     val modified: String,
+    /** Documento propio de Google: no es un archivo y solo se edita en su app. */
+    val link: String = "",
 )
 
 /**
