@@ -40,7 +40,15 @@ def nodes():
         sh("uiautomator dump /sdcard/ui.xml")
         text = adb("exec-out", "cat", "/sdcard/ui.xml")
         try:
-            return [e.attrib for e in ET.fromstring(text).iter("node")]
+            found = [e.attrib for e in ET.fromstring(text).iter("node")]
+            wait = [e for e in found if e["text"] == "Wait"]
+            # El aviso de que otra app del emulador no responde. Los nuestros saldrían en el registro.
+            if wait and not any("DOCFiles" in e["text"] for e in found if "responding" in e["text"]):
+                x1, y1, x2, y2 = map(int, re.findall(r"\d+", wait[0]["bounds"]))
+                sh(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+                time.sleep(2)
+                continue
+            return found
         except ET.ParseError:
             time.sleep(1)
     return []
