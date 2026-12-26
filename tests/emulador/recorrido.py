@@ -618,6 +618,7 @@ def _():
         shot("ver-" + name.replace(".", "-"))
     view("acta.docx", "Acta <uno>", "negrita", "punto a")
     sh("input keyevent 4")
+    time.sleep(2)
     sh("input keyevent 4")
     view("horas.xlsx", "Ana & Eva", "24/12/2026")
     tap("Archivo anterior")
@@ -671,6 +672,8 @@ def _():
 
 @step("comprimir-con-avance")
 def _():
+    # Lo que dejaron otros pasos, para que lo de este se vea sin bajar.
+    sh(f"rm -rf {BASE}/cifrado* {BASE}/DOCFiles-pruebas* {BASE}/dos.7z {BASE}/ver {BASE}/pos {BASE}/ruta {BASE}/nueva")
     sh(f"mkdir -p {BASE}/pesado; head -c 700000000 /dev/urandom > {BASE}/pesado/datos.bin")
     pruebas()
     tap("pesado", long=True)
@@ -869,6 +872,8 @@ sys.stdout.buffer.write(b.getvalue())"""
 
 @step("office-en-servidor")
 def _():
+    # Lo que dejaron otros pasos, para que lo de este se vea sin bajar.
+    sh(f"rm -rf {BASE}/cifrado* {BASE}/DOCFiles-pruebas* {BASE}/dos.7z {BASE}/ver {BASE}/pos {BASE}/ruta {BASE}/nueva {BASE}/pesado*")
     make = lambda text: subprocess.run([sys.executable, "-c", DOCX, text], capture_output=True).stdout
     open("/tmp/acta.docx", "wb").write(make("primera"))
     subprocess.run("sudo -u prueba cp /tmp/acta.docx /srv/smb/acta.docx", shell=True, check=True)
