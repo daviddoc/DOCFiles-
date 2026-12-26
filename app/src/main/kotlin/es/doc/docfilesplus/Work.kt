@@ -135,7 +135,7 @@ object Work {
         if (Office.isReadOnly(path) && !Disks.isNet(path)) return false
         val type = mimeType(Paths.name(path))
         return listOf("image/", "audio/", "video/").none(type::startsWith) &&
-            Paths.extension(path) !in setOf("apk", "zip", "7z", "rar", "gz", "tar")
+            Paths.extension(path) !in setOf("apk", "zip", "7z", "rar", "gz", "tgz", "tar")
     }
 
     fun mimeType(name: String): String = when (val ext = Paths.extension(name)) {

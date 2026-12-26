@@ -20,11 +20,11 @@ Gestor de archivos para Android con SMB, FTP y OneDrive. Su requisito principal 
 - Copia, mueve, cambia el nombre y borra. Nunca sobrescribe: si hay algo con el mismo nombre, pregunta.
 - Edita con cualquier app, también Word, Excel y PowerPoint actuales, y recuerda cuál usas para cada tipo.
 - Vista previa sin salir de la app: fotos, PDF, Word, Excel, PowerPoint, Markdown, texto, código, audio y vídeo.
-- Entra en los ZIP, 7Z y RAR como si fueran carpetas, para ver lo que hay o sacar solo una parte.
+- Entra en los ZIP, 7Z, RAR, TAR y TAR.GZ como si fueran carpetas, para ver lo que hay o sacar solo una parte.
 - Pausa y sigue las copias. Lo que va por la red se para al acabar el archivo en curso.
 - Deshace lo último copiado, movido, renombrado o creado, también desde el menú ⋮. Una copia en SMB o FTP, solo en el momento.
 - Crea un archivo con el texto o la imagen del portapapeles.
-- Comprime en ZIP y 7Z, con contraseña si quieres, y extrae también RAR, TAR y otros.
+- Comprime en ZIP y 7Z, con contraseña si quieres, y extrae también RAR, TAR y TAR.GZ.
 - Cambia muchos nombres de una vez y enseña antes cómo quedarán.
 - Aplicaciones: abrir, desinstalar y guardar o compartir su APK.
 - Accesos a archivos y carpetas en la pantalla de inicio de Android.

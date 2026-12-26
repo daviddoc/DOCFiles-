@@ -88,8 +88,14 @@ def ok(what, value, detail=""):
         failed.append(what)
 
 
+# Para repetir solo algunos pasos: SOLO="rar,docpdf". Los dos primeros preparan la app.
+SOLO = {s.strip() for s in os.environ.get("SOLO", "").split(",") if s.strip()}
+
+
 def step(name):
     def run(f):
+        if SOLO and name not in SOLO | {"inicio-sin-conectar", "sin-permiso"}:
+            return
         try:
             f()
             shot(name)
@@ -254,6 +260,66 @@ def _():
 def at(a):
     x1, y1, x2, y2 = map(int, re.findall(r"\d+", a["bounds"]))
     return (x1 + x2) // 2, (y1 + y2) // 2
+
+
+@step("tar")
+def _():
+    os.makedirs("/tmp/tar/fotos", exist_ok=True)
+    open("/tmp/tar/fotos/leeme.md", "w").write("hola tar")
+    for name, how in [("copia.tar", "cf"), ("copia2.tar.gz", "czf")]:
+        subprocess.run(["tar", how, "/tmp/" + name, "-C", "/tmp/tar", "."], check=True)
+        adb("push", "/tmp/" + name, f"{BASE}/{name}")
+        pruebas()
+        tap(name)
+        ok(f"entra en {name}", find("Extraer todo"))
+        tap("fotos")
+        tap("leeme.md")
+        ok(f"{name}: se ve lo que hay dentro", find("hola tar", part=True, wait=15))
+        tap("Cerrar la vista previa")
+        tap("Subir una carpeta")
+        tap("Extraer todo")
+        ok(f"{name}: se extrae", until(lambda: exists("fotos/leeme.md")), sh(f"ls {BASE}"))
+        sh(f"rm -r {BASE}/fotos {BASE}/{name}")
+
+
+@step("docpdf")
+def _():
+    subprocess.run("curl -sSL -o /tmp/docpdf.apk https://github.com/daviddoc/DOCA_PDF_Editor/releases/download/latest/DOCPDF.apk", shell=True, check=True)
+    print(adb("install", "-r", "/tmp/docpdf.apk"))
+    for i in range(1, 5):
+        Image.new("RGB", (600, 800), "#dbeafe").save(f"/tmp/informe{i}.pdf")
+        adb("push", f"/tmp/informe{i}.pdf", f"{BASE}/informe{i}.pdf")
+
+    def result(what, name):
+        time.sleep(12)
+        shot("docpdf-" + what)
+        seen = [x["text"] or x["content-desc"] for x in nodes()]
+        ok(f"DOCPDF abre el archivo ({what})", any(name in s for s in seen), str([s for s in seen if s])[:600])
+        print(adb("logcat", "-d", "-t", "400", "-s", "Capacitor:*", "Capacitor/Console:*", "chromium:*", "ActivityTaskManager:I", "UriGrantsManagerService:*", "DatabaseUtils:*")[-6000:])
+
+    sh("am force-stop es.doc.docpdf")
+    pruebas()
+    tap("informe1.pdf", long=True)
+    tap("Más opciones")
+    tap("Abrir con…")
+    time.sleep(2)
+    shot("docpdf-elegir")
+    if find("DOCPDF", wait=4):
+        tap("DOCPDF")
+    if find("Just once", wait=3):
+        tap("Just once")
+    result("cerrado", "informe1")
+    pruebas()
+    tap("informe2.pdf")
+    result("ya abierto", "informe2")
+    sh("am force-stop es.doc.docpdf")
+    pruebas()
+    tap("informe3.pdf")
+    result("recordado y cerrado", "informe3")
+    # La misma dirección, tal como la dan otros gestores.
+    sh("am force-stop es.doc.docpdf")
+    sh(f"am start -a android.intent.action.VIEW -t application/pdf -d file://{BASE}/informe4.pdf -n es.doc.docpdf/.MainActivity")
+    result("con file", "informe4")
 
 
 @step("ruta-deslizable")

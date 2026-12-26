@@ -11,12 +11,15 @@ import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import org.apache.commons.compress.archivers.sevenz.SevenZMethod
 import org.apache.commons.compress.archivers.sevenz.SevenZMethodConfiguration
 import org.apache.commons.compress.archivers.sevenz.SevenZOutputFile
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.tukaani.xz.LZMA2Options
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
+import java.util.zip.GZIPInputStream
 
 class BadPassword : IOException("La contraseña no es correcta")
 
@@ -24,15 +27,30 @@ class BadPassword : IOException("La contraseña no es correcta")
 object Archives {
     enum class Kind(val extension: String) { ZIP("zip"), SEVEN("7z") }
 
-    fun canExtract(name: String) = Paths.extension(name) in setOf("zip", "7z", "rar")
+    private val tars = listOf(".tar", ".tar.gz", ".tgz")
+
+    fun canExtract(name: String) = Paths.extension(name) in setOf("zip", "7z", "rar") || isTar(name)
+    fun isTar(name: String) = tars.any { name.length > it.length && name.endsWith(it, true) }
+
+    /** El nombre sin lo que dice que es un comprimido: «copia.tar.gz» se queda en «copia». */
+    fun baseName(name: String) =
+        tars.filter { name.length > it.length && name.endsWith(it, true) }.maxByOrNull { it.length }?.let { name.dropLast(it.length) } ?: name.substringBeforeLast('.')
 
     class Entry(val name: String, val isDir: Boolean, val size: Long, val modified: Long)
 
     fun isRar(file: File) = Paths.extension(file.name) == "rar"
-    fun is7z(file: File) = !isRar(file) && (Paths.extension(file.name) == "7z" || startsAs7z(file))
+    fun is7z(file: File) = !isRar(file) && !isTar(file.name) && (Paths.extension(file.name) == "7z" || startsAs7z(file))
 
     /** Lo que hay en un ZIP o un 7Z, sin extraerlo. Lanza [BadPassword] si falta la contraseña o es otra. */
-    fun list(archive: File, password: String?): List<Entry> {
+    fun list(archive: File, password: String?, watch: Watch = Watch()): List<Entry> {
+        if (isTar(archive.name)) {
+            val found = ArrayList<Entry>()
+            tar(archive) { _, entry ->
+                watch.check()
+                found += Entry(entry.name, entry.isDirectory, entry.size, entry.lastModifiedTime?.toMillis() ?: 0)
+            }
+            return found
+        }
         if (is7z(archive)) return try {
             val builder = SevenZFile.builder().setMaxMemoryLimitKb(192 * 1024).also { it.setFile(archive) }
             if (password != null) builder.setPassword(password)
@@ -56,6 +74,61 @@ object Archives {
             }
             headers.filter { !isLink(it.externalFileAttributes) }.map { Entry(it.fileName, it.isDirectory, it.uncompressedSize, it.lastModifiedTimeEpoch) }
         }
+    }
+
+    private fun gzipped(file: File) = file.inputStream().use { it.read() == 0x1F && it.read() == 0x8B }
+
+    /** Recorre un TAR, comprimido o no. Los enlaces se saltan: podrían llevar fuera de la carpeta. */
+    private fun tar(archive: File, block: (InputStream, TarArchiveEntry) -> Unit) {
+        try {
+            archive.inputStream().buffered(256 * 1024).use { raw ->
+                val packed = gzipped(archive)
+                // Va en bloques de 512: si no cuadra, se cortó al descargarlo o copiarlo.
+                if (!packed && archive.length() % 512 != 0L) throw IOException("El archivo está incompleto")
+                val plain = if (packed) GZIPInputStream(raw, 64 * 1024) else raw
+                TarArchiveInputStream(plain, "UTF-8").use { tar ->
+                    var any = false
+                    while (true) {
+                        val entry = tar.nextEntry ?: break
+                        any = true
+                        if (entry.isDirectory || entry.isFile && !entry.isLink && !entry.isSymbolicLink) block(tar, entry)
+                    }
+                    if (!any) throw IOException("El archivo está vacío o dañado")
+                }
+            }
+        } catch (e: java.io.EOFException) {
+            throw IOException("El archivo está incompleto", e)
+        } catch (e: java.util.zip.ZipException) {
+            throw IOException("El archivo está dañado o no se admite", e)
+        } catch (e: IllegalArgumentException) {
+            throw IOException("El archivo está dañado o no se admite", e)
+        }
+    }
+
+    private fun untar(archive: File, into: File, watch: Watch) = tar(archive) { input, entry ->
+        watch.check()
+        // «./» es la propia carpeta.
+        if (entry.name.trim('/', '.').isEmpty() && entry.isDirectory) return@tar
+        val target = inside(into, entry.name)
+        if (entry.isDirectory) {
+            target.mkdirs()
+        } else {
+            // En un TAR puede venir dos veces el mismo archivo: vale la última.
+            if (target.isFile) target.delete()
+            write(input, target, watch)
+            if (target.length() != entry.size) throw IOException("«${entry.name}» no ha salido entero")
+            entry.lastModifiedTime?.let { target.setLastModified(it.toMillis()) }
+        }
+    }
+
+    /** Lo que ocupa un TAR sin comprimir. El gzip lo apunta al final, salvo si pasa de 4 GB. */
+    private fun tarSize(archive: File): Long {
+        if (!gzipped(archive)) return archive.length()
+        val size = java.io.RandomAccessFile(archive, "r").use {
+            it.seek(it.length() - 4)
+            Integer.reverseBytes(it.readInt()).toLong() and 0xFFFFFFFFL
+        }
+        return if (size > archive.length()) size else 0
     }
 
     /** Saca de un ZIP solo un archivo. */
@@ -137,13 +210,15 @@ object Archives {
     /** Extrae en [into], que debe estar vacía. Lanza [BadPassword] si falta la contraseña o es otra. */
     fun extract(archive: File, into: File, password: String?, watch: Watch) {
         into.mkdirs()
-        if (Paths.extension(archive.name) == "7z" || startsAs7z(archive)) unseven(archive, into, password, watch)
+        if (isTar(archive.name)) untar(archive, into, watch)
+        else if (Paths.extension(archive.name) == "7z" || startsAs7z(archive)) unseven(archive, into, password, watch)
         else unzip(archive, into, password, watch)
     }
 
     /** Lo que ocupará al extraerlo, o 0 si no se sabe. Solo sirve para el porcentaje. */
     fun size(archive: File, password: String?): Long = runCatching {
-        if (Paths.extension(archive.name) == "7z" || startsAs7z(archive)) {
+        if (isTar(archive.name)) tarSize(archive)
+        else if (Paths.extension(archive.name) == "7z" || startsAs7z(archive)) {
             val builder = SevenZFile.builder().setMaxMemoryLimitKb(192 * 1024).also { it.setFile(archive) }
             if (password != null) builder.setPassword(password)
             builder.get().use { seven -> seven.entries.sumOf { it.size } }

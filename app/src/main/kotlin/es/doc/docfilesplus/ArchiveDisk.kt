@@ -6,7 +6,7 @@ import java.time.Instant
 
 /**
  * Un comprimido como si fuera un sitio más, de solo lectura. De un ZIP se saca cada archivo por separado.
- * Los 7Z y los RAR suelen ir comprimidos de una pieza: el primero que se pide los extrae enteros en [work].
+ * Los 7Z, los RAR y los TAR suelen ir comprimidos de una pieza: el primero que se pide los extrae enteros en [work].
  */
 class ArchiveDisk(
     override val id: String,
@@ -20,7 +20,7 @@ class ArchiveDisk(
 ) : Disk {
     override val label get() = origin.name
 
-    private val isZip = !Archives.isRar(archive) && !Archives.is7z(archive)
+    private val isZip = !Archives.isRar(archive) && !Archives.is7z(archive) && !Archives.isTar(archive.name)
     private val folders = LinkedHashMap<String, LinkedHashMap<String, RemoteItem>>()
     private val real = HashMap<String, Archives.Entry>()
     private var whole: File? = null

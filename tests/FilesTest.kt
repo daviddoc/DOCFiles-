@@ -138,6 +138,26 @@ fun filesTests() {
         val disk = ArchiveDisk("z", RemoteItem("x.zip", "movil:x.zip", false, 1, ""), bare, null, d, Archives.list(bare, null)) { _, _ -> }
         check(disk.list("").map { it.name } == listOf("p") && disk.list("p").single().isDir)
     }
+    test("TAR y TAR.GZ: entrar, sacar uno y extraer") { d ->
+        val src = File(d, "src"); File(src, "sub/muy ñ").mkdirs(); File(src, "sub/muy ñ/${"largo".repeat(40)}.txt").writeText("aaa"); File(src, "b.txt").writeText("bb"); File(src, "b.txt").setLastModified(1_600_000_000_000)
+        Runtime.getRuntime().exec(arrayOf("ln", "-s", "/etc/passwd", "$src/enlace")).waitFor()
+        for ((name, how) in listOf("x.tar" to "cf", "x.tar.gz" to "czf", "X.TGZ" to "czf")) {
+            val tar = File(d, name)
+            check(ProcessBuilder("tar", how, tar.path, "-C", src.path, ".").start().waitFor() == 0)
+            check(Archives.canExtract(name) && Archives.baseName(name).lowercase() == "x" && Archives.size(tar, null) > 0)
+            var times = 0
+            val disk = ArchiveDisk("zip-t", RemoteItem(name, "movil:$name", false, 1, ""), tar, null, File(d, "w$name"), Archives.list(tar, null)) { into, w -> times++; Archives.extract(tar, into, null, w) }
+            check(disk.list("").map { it.name }.toSet() == setOf("sub", "b.txt")) { "${disk.list("")}" }
+            val out = File(d, "o$name").apply { mkdirs() }
+            disk.fetch("b.txt", File(out, "b.txt"), Watch()); check(File(out, "b.txt").readText() == "bb" && times == 1)
+            Transfer.copy(disk, "sub", true, LocalDisk("movil", "", out), "sub", Watch()); check(File(out, "sub/muy ñ/${"largo".repeat(40)}.txt").readText() == "aaa" && times == 1)
+            val cut = File(d, "corto$name").apply { writeBytes(tar.readBytes().copyOf(if (how == "cf") 1200 else 90)) }
+            check(runCatching { Archives.extract(cut, File(d, "c$name"), null, Watch()) }.exceptionOrNull() is java.io.IOException)
+        }
+        check(ProcessBuilder("tar", "cPf", "$d/malo.tar", "-C", src.path, "--transform=s,b.txt,../../fuera.txt,", "b.txt").start().waitFor() == 0)
+        check(runCatching { Archives.extract(File(d, "malo.tar"), File(d, "m"), null, Watch()) }.isFailure)
+        check(!Archives.canExtract("a.gz") && !Archives.canExtract(".tar") && Archives.baseName("a.b.zip") == "a.b")
+    }
     test("pausar: se para y sigue") { _ ->
         val w = Watch(); w.paused = true; var done = false
         val t = kotlin.concurrent.thread { w.step(1); done = true }

@@ -887,7 +887,7 @@ object Browser {
                     disk.fetch(Paths.raw(item.path), it, watch)
                 }
                 val rar = Archives.isRar(archive)
-                val entries = if (rar) Engine.listRar(archive, password) else Archives.list(archive, password)
+                val entries = if (rar) Engine.listRar(archive, password) else Archives.list(archive, password, watch)
                 ArchiveDisk(id, item, archive, password, work, entries) { into, w ->
                     if ((if (rar) Engine.rarSize(archive, password) else Archives.size(archive, password)) > app.cacheDir.usableSpace - SPARE) throw Archives.SpaceException()
                     if (rar) Engine.extractRar(archive, into, password, w) else Archives.extract(archive, into, password, w)
@@ -971,7 +971,7 @@ object Browser {
                 if (inside.isEmpty()) throw EngineException("No hay nada que extraer")
                 val single = inside.singleOrNull()
                 val whole = single ?: out
-                val name = single?.name ?: item.name.substringBeforeLast('.')
+                val name = single?.name ?: Archives.baseName(item.name)
                 val taken = Disks.names(folder)
                 val target = Paths.join(folder, Paths.free(name, whole.isDirectory) { it.lowercase() in taken })
                 val place = disk.file(Paths.raw(target))

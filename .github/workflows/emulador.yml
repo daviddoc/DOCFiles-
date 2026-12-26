@@ -3,6 +3,10 @@ name: Probar en un emulador
 # Solo a mano. No publica nada: el APK de prueba es para el procesador del emulador.
 on:
   workflow_dispatch:
+    inputs:
+      solo:
+        description: Pasos que se prueban, separados por comas. Vacío, todos.
+        default: ""
 
 permissions:
   contents: read
@@ -67,7 +71,7 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          script: python3 tests/emulador/recorrido.py app/build/outputs/apk/release/app-release.apk
+          script: SOLO="${{ inputs.solo }}" python3 tests/emulador/recorrido.py app/build/outputs/apk/release/app-release.apk
 
       - uses: actions/upload-artifact@v4
         if: always()
