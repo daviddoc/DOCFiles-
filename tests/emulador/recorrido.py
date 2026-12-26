@@ -305,6 +305,8 @@ def patched(source, target):
 
 @step("docpdf")
 def _():
+    if "docpdf" not in SOLO:
+        return  # Depende de otra app: solo si se pide.
     subprocess.run("curl -sSL -o /tmp/docpdf.apk https://github.com/daviddoc/DOCA_PDF_Editor/releases/download/latest/DOCPDF.apk", shell=True, check=True)
     for i in range(1, 4):
         Image.new("RGB", (600, 800), "#dbeafe").save(f"/tmp/informe{i}.pdf")
