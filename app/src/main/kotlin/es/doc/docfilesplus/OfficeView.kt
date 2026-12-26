@@ -268,7 +268,7 @@ class OfficeView private constructor(private val zip: ZipFile) {
                 when (name) {
                     "w:p" -> { start(); out.append(if (level in 1..6) "</h$level>" else "</p>"); opened = false }
                     "w:r" -> inRun = false
-                    "w:t" -> { style.reversed().forEach { out.append("</$it>") }; inText = false }
+                    "w:t" -> { style.toList().asReversed().forEach { out.append("</$it>") }; inText = false }
                     "w:tbl" -> out.append("</table></div>")
                     "w:tr" -> out.append("</tr>")
                     "w:tc" -> out.append("</td>")
@@ -426,7 +426,7 @@ class OfficeView private constructor(private val zip: ZipFile) {
                 }
                 override fun close(name: String) {
                     when (name) {
-                        "a:t" -> { style.reversed().forEach { out.append("</$it>") }; inText = false }
+                        "a:t" -> { style.toList().asReversed().forEach { out.append("</$it>") }; inText = false }
                         "a:p" -> { if (!empty) out.append(if (title) "</h2>" else "</p>"); empty = true }
                         "a:tbl" -> out.append("</table></div>")
                         "a:tr" -> out.append("</tr>")

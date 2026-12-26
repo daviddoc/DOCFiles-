@@ -638,7 +638,7 @@ class MainActivity : Activity() {
                     row.total < 0 -> "Calculando el tamaño…"
                     row.from < 0 -> "En espera, ${size(row.total)}"
                     row.total == 0L -> "En marcha"
-                    else -> "${size(row.done)} de ${size(row.total)}   ·   ${row.percent} %   ·   ${speed(speed)}"
+                    else -> "${size(row.done)} de ${size(row.total)}   ·   ${row.percent} %" + if (Browser.paused) "" else "   ·   ${speed(speed)}"
                 })
             }
         }

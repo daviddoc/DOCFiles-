@@ -336,10 +336,12 @@ class PreviewActivity : Activity() {
         if (Query.kind(item.name) == "audio") {
             stage.addView(Ui.text(this, "♪\n${item.name}", 20f, Ui.DIM).apply { gravity = Gravity.CENTER }, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
         }
-        stage.addView(video, FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.CENTER))
+        // Un audio no tiene imagen: sin esto taparía el nombre con un cuadro negro.
+        val audio = Query.kind(item.name) == "audio"
+        stage.addView(video, if (audio) FrameLayout.LayoutParams(1, 1) else FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.CENTER))
         bar.setAnchorView(stage)
         video.setMediaController(bar)
-        stage.setOnClickListener { if (controls === bar && !isFinishing) bar.show() }
+        stage.setOnClickListener { if (controls === bar && !isFinishing) bar.show(if (audio) 0 else 3000) }
         video.setOnErrorListener { _, _, _ ->
             if (media === video) {
                 clear()
@@ -350,7 +352,7 @@ class PreviewActivity : Activity() {
         video.setOnPreparedListener {
             if (media === video && !isFinishing) {
                 video.start()
-                runCatching { bar.show() }
+                runCatching { if (audio) bar.show(0) else bar.show() }
             }
         }
         video.setVideoPath(file.path)
