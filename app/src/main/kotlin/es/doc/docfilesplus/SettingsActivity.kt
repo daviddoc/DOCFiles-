@@ -49,6 +49,10 @@ class SettingsActivity : Activity() {
         }
         number("Carpetas del historial al copiar o cortar", Prefs.stripHistory, (0..10).toList()) { Prefs.stripHistory = it }
         switch("Conexiones en la barra lateral", Prefs.showConnections) { Prefs.showConnections = it }
+        row("Vista de las carpetas", Prefs.view.label) {
+            val options = Prefs.View.entries
+            choose("Vista de las carpetas", options.map { it.label }, Prefs.view.ordinal) { Prefs.view = options[it] }
+        }
         switch("Carpetas primero", Prefs.foldersFirst) { Prefs.foldersFirst = it }
         switch("Mostrar los ocultos", Prefs.showHidden) { Prefs.showHidden = it }
         number("Tamaño de letra de la lista", Prefs.textSize, (11..24).toList()) { Prefs.textSize = it }

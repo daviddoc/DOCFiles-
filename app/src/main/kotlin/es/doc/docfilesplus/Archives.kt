@@ -91,6 +91,17 @@ object Archives {
         else unzip(archive, into, password, watch)
     }
 
+    /** Lo que ocupará al extraerlo, o 0 si no se sabe. Solo sirve para el porcentaje. */
+    fun size(archive: File, password: String?): Long = runCatching {
+        if (Paths.extension(archive.name) == "7z" || startsAs7z(archive)) {
+            val builder = SevenZFile.builder().setMaxMemoryLimitKb(192 * 1024).also { it.setFile(archive) }
+            if (password != null) builder.setPassword(password)
+            builder.get().use { seven -> seven.entries.sumOf { it.size } }
+        } else {
+            net.lingala.zip4j.ZipFile(archive).use { zip -> zip.fileHeaders.sumOf { it.uncompressedSize } }
+        }
+    }.getOrDefault(0)
+
     private fun startsAs7z(file: File) = file.inputStream().use { it.read() == '7'.code && it.read() == 'z'.code }
 
     private fun unzip(archive: File, into: File, password: String?, watch: Watch) {

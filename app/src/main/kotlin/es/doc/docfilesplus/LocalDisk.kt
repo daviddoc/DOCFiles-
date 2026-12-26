@@ -24,6 +24,9 @@ class Watch {
     /** Lo que hay que hacer para cortar una operación que no pasa por aquí. */
     @Volatile var onCancel: () -> Unit = {}
 
+    /** Lo que lleva hecho una operación que cuenta por su lado. */
+    @Volatile var outside: () -> Long = { 0 }
+
     fun cancel() {
         cancelled = true
         onCancel()

@@ -26,7 +26,10 @@ object Browser {
     class Clip(val item: RemoteItem, val move: Boolean)
 
     /** Algo que se está copiando o moviendo. Los bytes cuentan también la relectura que comprueba lo subido. */
-    class Moving(val clip: Clip, val to: String) {
+    enum class Kind { COPY, MOVE, ZIP, UNZIP }
+
+    /** Un trabajo de los que enseñan su avance. [clip] es lo que se copia o se mueve. */
+    class Moving(val kind: Kind, val name: String, val to: String, val clip: Clip? = null) {
         @Volatile var total = -1L
         @Volatile var done = 0L
         /** Lo que llevaba el grupo al empezar este elemento; -1 si aún no le toca. */
@@ -181,9 +184,9 @@ object Browser {
     fun visible(): List<RemoteItem> {
         found?.let { list -> return list.filter { it.path !in leaving } }
         val pins = Prefs.pins[path].orEmpty()
-        val matches = filter?.let(Paths::matcher)
+        val query = filter?.let(::Query)
         return lists[path]?.second.orEmpty()
-            .filter { it.path !in leaving && (Prefs.showHidden || !it.name.startsWith(".")) && (matches == null || matches(it.name)) }
+            .filter { it.path !in leaving && (Prefs.showHidden || !it.name.startsWith(".")) && (query == null || query.matches(it)) }
             .sortedWith(order(pins))
     }
 
@@ -293,10 +296,14 @@ object Browser {
 
     /** Busca también en las subcarpetas. Los resultados van saliendo según se encuentran. */
     fun search() {
-        val text = filter?.takeIf { it.isNotBlank() } ?: return
+        val query = Query(filter ?: return)
+        if (query.isEmpty) {
+            snack = Snack("Escribe un nombre o elige un dato para buscar", null)
+            return changed()
+        }
         stopSearch()
         val id = searchId
-        val matches = Paths.matcher(text)
+        val origin = path
         val hidden = Prefs.showHidden
         val results = ArrayList<RemoteItem>()
         val pending = AtomicInteger(1)
@@ -317,7 +324,7 @@ object Browser {
                 main.post {
                     if (id != searchId) return@post
                     if (result.isFailure) failed++
-                    val hits = items.filter { matches(it.name) }
+                    val hits = items.filter { query.matches(it, Paths.parent(it.path).removePrefix(origin)) }
                     if (hits.isNotEmpty()) {
                         results += hits
                         found = results.sortedWith(order(emptyList()))
@@ -335,6 +342,9 @@ object Browser {
         visit(path)
     }
 
+    /** Tirar de la lista: vuelve a leer la carpeta o a buscar. */
+    fun refresh() { if (found != null) search() else reload() }
+
     // ---------- selección ----------
 
     fun toggle(item: RemoteItem) {
@@ -348,6 +358,14 @@ object Browser {
         selection = Selection(path).takeIf { items.isNotEmpty() }?.also { s ->
             items.forEach { s.items[it.path] = it }
         }
+        changed()
+    }
+
+    /** Elige un grupo entero, o lo quita si ya lo estaba. */
+    fun toggleAll(items: List<RemoteItem>) {
+        val now = selection?.takeIf { it.origin == path } ?: Selection(path)
+        if (items.all { it.path in now.items }) items.forEach { now.items.remove(it.path) } else items.forEach { now.items[it.path] = it }
+        selection = now.takeIf { it.items.isNotEmpty() }
         changed()
     }
 
@@ -504,40 +522,33 @@ object Browser {
     private fun transfer(context: Context, list: List<Clip>, to: String) {
         if (list.isEmpty()) return
         val app = context.applicationContext
-        val rows = list.map { Moving(it, to) }
-        if (moving.isEmpty()) {
-            finished = 0
-            speed = 0
-            moving += rows
-            measure()
-        } else {
-            moving += rows
-        }
-        noteMoving()
+        val clipOf = list.associateBy { Moving(if (it.move) Kind.MOVE else Kind.COPY, it.item.name, to, it) }
+        val rows = clipOf.keys.toList()
+        enqueue(rows)
         val verb = if (list.all { it.move }) "Moviendo" else "Copiando"
         watched("$verb ${count(list.size)}", context, mover, { watch ->
             // Primero el tamaño de todo, para que el porcentaje sea de verdad.
-            for (row in rows) {
-                val item = row.clip.item
-                val instant = row.clip.move && Paths.place(item.path) == Paths.place(to)
+            for ((row, clip) in clipOf) {
+                val item = clip.item
+                val instant = clip.move && Paths.place(item.path) == Paths.place(to)
                 row.total = if (instant) 0 else runCatching { weigh(item, watch) * passes(item.path, to) }.getOrDefault(0)
             }
             val taken = runCatching { Disks.names(to).toMutableSet() }
             val done = ArrayList<Pair<Clip, Done>>()
             val problems = ArrayList<String>()
             val back = ArrayList<Clip>()
-            for (row in rows) {
-                val item = row.clip.item
+            for ((row, clip) in clipOf) {
+                val item = clip.item
                 row.from = counted(watch)
                 counting = watch
-                if (watch.cancelled) back += row.clip else runCatching {
+                if (watch.cancelled) back += clip else runCatching {
                     val names = taken.getOrThrow()
                     val target = Paths.join(to, Paths.free(item.name, item.isDir) { it.lowercase() in names })
-                    if (row.clip.move) moveOne(app, item.path, item.isDir, target, watch) else copyOne(app, item.path, item.isDir, target, watch)
+                    if (clip.move) moveOne(app, item.path, item.isDir, target, watch) else copyOne(app, item.path, item.isDir, target, watch)
                     names += Paths.name(target).lowercase()
-                    done += row.clip to Done(item, target)
+                    done += clip to Done(item, target)
                 }.onFailure {
-                    back += row.clip
+                    back += clip
                     if (it !is Cancelled) problems += "${item.name}: ${Session.explain(it)}"
                 }
                 main.post {
@@ -570,15 +581,46 @@ object Browser {
         }
     }
 
+    /** Pone los trabajos en la cola que se ve en el icono de la cabecera. */
+    private fun enqueue(rows: List<Moving>) {
+        val first = moving.isEmpty()
+        moving += rows
+        if (first) {
+            finished = 0
+            speed = 0
+            measure()
+        }
+        noteMoving()
+    }
+
+    /** Un trabajo que no es copiar ni mover, en la misma cola y con el mismo avance. */
+    private fun <T> tracked(context: Context, label: String, row: Moving, block: (Watch) -> T, done: (T) -> Unit) {
+        enqueue(listOf(row))
+        watched(label, context, mover, { watch ->
+            try {
+                watch.check()
+                row.from = counted(watch)
+                counting = watch
+                block(watch)
+            } finally {
+                counting = null
+                main.post {
+                    finished += maxOf(row.total, 0)
+                    moving.remove(row)
+                }
+            }
+        }, done)
+    }
+
     /** Queda escrito lo que falta, por si Android cierra la app antes de acabar. */
     private fun noteMoving() {
-        Prefs.underway = moving.joinToString("\n") { "«${it.clip.item.name}» en ${Disks.show(it.to)}" }
+        Prefs.underway = moving.filter { it.clip != null }.joinToString("\n") { "«${it.name}» en ${Disks.show(it.to)}" }
     }
 
     @Volatile private var counting: Watch? = null
 
     /** Lo que se escribe en el dispositivo lo cuenta la propia copia; lo que va por la red, el motor. */
-    private fun counted(watch: Watch) = watch.bytes + runCatching { Rclone.transferred(Rclone.COPIES) }.getOrDefault(0)
+    private fun counted(watch: Watch) = watch.bytes + watch.outside() + runCatching { Rclone.transferred(Rclone.COPIES) }.getOrDefault(0)
 
     /** Actualiza el avance y la velocidad mientras haya copias. */
     private fun measure() = thread(name = "avance") {
@@ -600,7 +642,7 @@ object Browser {
             at = time
             main.post {
                 moving.lastOrNull { it.from >= 0 }?.let { row ->
-                    if (now >= 0 && row.total > 0) row.done = (now - row.from).coerceIn(row.done, row.total)
+                    if (now >= 0 && row.total > 0) row.done = minOf(maxOf(now - row.from, row.done), row.total)
                 }
                 speed = smooth.toLong()
                 if (moving.isEmpty()) running.set(false) else onProgress?.invoke()
@@ -734,9 +776,14 @@ object Browser {
         val folder = path
         finishDeletion(context)
         selection = null
-        watched("Comprimiendo ${count(items.size)}", context, { watch ->
+        val row = Moving(Kind.ZIP, "$name.${kind.extension}", folder)
+        tracked(context, "Comprimiendo ${count(items.size)}", row, { watch ->
             val temp = File(app.cacheDir, "temporal-${UUID.randomUUID()}")
+            // En el dispositivo se crea ya en su carpeta, para no escribirlo dos veces.
+            val here = Disks.of(folder).file(Paths.raw(folder))
+            val made = if (here != null) Parts.make(here) else File(temp, "hecho.${kind.extension}")
             try {
+                row.total = items.sumOf { weigh(it, watch) * if (Disks.isRemote(it.path)) 2 else 1 }
                 val sources = items.mapIndexed { i, item ->
                     Disks.of(item.path).file(Paths.raw(item.path)) ?: File(temp, "$i/${item.name}").also { file ->
                         clean(app, item.path)
@@ -744,13 +791,19 @@ object Browser {
                         Transfer.copy(Disks.of(item.path), Paths.raw(item.path), item.isDir, LocalDisk("temporal", "", file.parentFile!!), item.name, watch)
                     }
                 }
-                val made = File(temp.apply { mkdirs() }, "hecho.${kind.extension}")
+                temp.mkdirs()
                 Archives.create(kind, sources, made, password, watch)
                 val taken = Disks.names(folder)
                 val target = Paths.join(folder, Paths.free("$name.${kind.extension}", false) { it.lowercase() in taken })
-                Transfer.store(made, Disks.of(folder), Paths.raw(target), watch)
+                if (here == null) {
+                    row.total = counted(watch) - row.from + made.length() * passes("${Disks.LOCAL}:", target)
+                    Transfer.store(made, Disks.of(folder), Paths.raw(target), watch)
+                } else if (!made.renameTo(File(here, Paths.name(target)))) {
+                    throw EngineException("No se ha podido crear «${Paths.name(target)}»")
+                }
                 target
             } finally {
+                Parts.drop(made)
                 temp.deleteRecursively()
             }
         }) { target -> made(app, folder, target, false, "Creado") }
@@ -762,7 +815,8 @@ object Browser {
         val folder = Paths.parent(item.path)
         finishDeletion(context)
         selection = null
-        watched("Extrayendo «${item.name}»", context, { watch ->
+        val row = Moving(Kind.UNZIP, item.name, folder)
+        tracked(context, "Extrayendo «${item.name}»", row, block@{ watch ->
             val disk = Disks.of(folder)
             val temp = File(app.cacheDir, "temporal-${UUID.randomUUID()}").apply { mkdirs() }
             // En el dispositivo se extrae en la misma carpeta, para no copiarlo dos veces.
@@ -770,13 +824,17 @@ object Browser {
             try {
                 val archive = disk.file(Paths.raw(item.path)) ?: File(temp, item.name).also {
                     clean(app, item.path)
+                    row.total = maxOf(item.size, 0)
                     disk.fetch(Paths.raw(item.path), it, watch)
                 }
+                val rar = Paths.extension(item.name) == "rar"
+                val inflated = if (rar) Engine.rarSize(archive, password) else Archives.size(archive, password)
+                row.total = if (inflated <= 0) 0 else counted(watch) - row.from + inflated * (1 + if (disk.file(Paths.raw(folder)) != null) 0 else passes("${Disks.LOCAL}:", folder))
                 try {
-                    if (Paths.extension(item.name) == "rar") Engine.extractRar(archive, out, password, watch)
+                    if (rar) Engine.extractRar(archive, out, password, watch)
                     else Archives.extract(archive, out, password, watch)
                 } catch (e: BadPassword) {
-                    return@watched null
+                    return@block null
                 }
                 val inside = out.listFiles().orEmpty()
                 if (inside.isEmpty()) throw EngineException("No hay nada que extraer")
@@ -895,7 +953,7 @@ object Browser {
             val before = sent()
             while (running.get()) {
                 Thread.sleep(600)
-                val bytes = (job.watch?.bytes ?: 0) + sent() - before + if (label.startsWith("Extray")) Engine.rarProgress() else 0
+                val bytes = (job.watch?.bytes ?: 0) + sent() - before
                 main.post {
                     val text = if (job.watch?.cancelled == true) "Cancelando…" else if (bytes > 1_000_000) "$label: ${bytes / 1_000_000} MB" else label
                     if (job !in jobs) {

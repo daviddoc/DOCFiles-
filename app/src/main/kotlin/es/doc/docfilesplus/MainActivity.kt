@@ -40,6 +40,7 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -64,6 +65,8 @@ class MainActivity : Activity() {
     private var dragging = false
     private lateinit var bar: LinearLayout
     private lateinit var filterBar: LinearLayout
+    private lateinit var facts: HorizontalScrollView
+    private lateinit var pages: SwipeLayout
     private lateinit var filterText: EditText
     private var sidebar: View? = null
     private var sidebarHistory = false
@@ -215,6 +218,8 @@ class MainActivity : Activity() {
             divider = null
             adapter = this@MainActivity.adapter
             isFastScrollEnabled = true
+            // Al girar la pantalla caben más o menos columnas.
+            addOnLayoutChangeListener { v, left, _, right, _, oldLeft, _, oldRight, _ -> if (right - left != oldRight - oldLeft) v.post { render() } }
         }
         notice = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -227,7 +232,10 @@ class MainActivity : Activity() {
             visibility = View.GONE
             setOnClickListener { visibility = View.GONE }
         }
-        val pages = SwipeLayout(this) { right ->
+        pages = SwipeLayout(this, { !list.canScrollVertically(-1) }, {
+            if (isReady(Browser.path)) Browser.refresh()
+            render()
+        }) { right ->
             when {
                 !right -> Browser.show(Browser.current + 1)
                 Browser.current > 0 -> Browser.show(Browser.current - 1)
@@ -238,10 +246,11 @@ class MainActivity : Activity() {
             addView(notice)
             // Flota sobre la lista: si ocupara sitio, al irse la recolocaría y cortaría una pulsación larga.
             addView(snackBar, FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.BOTTOM))
+            addWheel()
         }
         bar = row(56)
         filterText = EditText(this).apply {
-            hint = "Filtrar esta carpeta"
+            hint = "Nombre, :hoy, >10mb…"
             textSize = 16f
             isSingleLine = true
             background = null
@@ -265,13 +274,18 @@ class MainActivity : Activity() {
             addView(filterText, LinearLayout.LayoutParams(0, Ui.MATCH, 1f))
             addView(Ui.button(context, R.drawable.ic_enter, "Buscar en las subcarpetas") { search() }, square)
         }
+        facts = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setBackgroundColor(Ui.SURFACE)
+            setPadding(0, dp(6), 0, 0)
+        }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Ui.BACKGROUND)
             for (v in listOf(top, topTabs)) addView(v, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
             addView(progress, LinearLayout.LayoutParams(Ui.MATCH, dp(3)))
             addView(pages, LinearLayout.LayoutParams(Ui.MATCH, 0, 1f))
-            for (v in listOf(bottomTabs, bar, filterBar)) addView(v, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+            for (v in listOf(bottomTabs, bar, facts, filterBar)) addView(v, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
         }
         root = FrameLayout(this).apply { addView(column) }
         setContentView(root)
@@ -314,6 +328,7 @@ class MainActivity : Activity() {
         if (sidebar != null) fillSidebar()
         val busy = Session.busy != null || Session.connecting || Browser.busyHere != null || Browser.isLoading || Browser.searching
         progress.visibility = if (busy) View.VISIBLE else View.INVISIBLE
+        if (!Browser.isLoading && !Browser.searching) pages.done()
 
         Session.authUrl?.takeIf { isResumedNow }?.let {
             Session.authUrlOpened()
@@ -419,7 +434,7 @@ class MainActivity : Activity() {
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, dp(8)) }
         val scroll = object : ScrollView(this) {
             override fun onMeasure(width: Int, height: Int) =
-                super.onMeasure(width, View.MeasureSpec.makeMeasureSpec(root.height * 65 / 100, View.MeasureSpec.AT_MOST))
+                super.onMeasure(width, View.MeasureSpec.makeMeasureSpec(root.height * 78 / 100, View.MeasureSpec.AT_MOST))
         }.apply {
             background = android.graphics.drawable.GradientDrawable().apply { setColor(Ui.CHIP); cornerRadius = dp(14).toFloat() }
             clipToOutline = true
@@ -439,6 +454,66 @@ class MainActivity : Activity() {
         panel = Panel(kind, shade, body, added).also(::fillPanel)
         shade.alpha = 0f
         shade.animate().alpha(1f).setDuration(110).start()
+    }
+
+    /** Orden y vista, todo a un toque. */
+    private fun fillOrder(body: LinearLayout) {
+        val here = Browser.path
+        val view = Prefs.viewOf(here)
+        if (!redraw(body, listOf(Prefs.version, here))) return
+        body.removeAllViews()
+        fun heading(text: String) = body.addView(Ui.text(this, text, 14f, Ui.DIM).apply { setPadding(dp(16), dp(10), dp(16), dp(6)) })
+        fun pair(vararg options: View) = body.addView(LinearLayout(this).apply {
+            setPadding(dp(12), 0, dp(4), dp(8))
+            options.forEach { addView(it, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) }) }
+        })
+        fun option(label: String, icon: Int, on: Boolean, action: () -> Unit) =
+            Ui.chip(this, label, icon, if (on) Ui.ACCENT else Ui.SURFACE, action).apply {
+                isSelected = on
+                ellipsize = TextUtils.TruncateAt.END
+                if (on) compoundDrawablesRelative[0]?.setTint(Color.WHITE)
+            }
+        fun order(label: String, by: Prefs.Sort, up: Boolean) = option(label, 0, Prefs.sort == by && Prefs.ascending == up) {
+            Prefs.setSort(by, up)
+            closePanel()
+            render()
+        }
+        heading("Ordenar por")
+        pair(order("Nombre A-Z", Prefs.Sort.NAME, true), order("Nombre Z-A", Prefs.Sort.NAME, false))
+        pair(order("Fecha: recientes", Prefs.Sort.DATE, false), order("Fecha: antiguos", Prefs.Sort.DATE, true))
+        pair(order("Tamaño: mayor", Prefs.Sort.SIZE, false), order("Tamaño: menor", Prefs.Sort.SIZE, true))
+        pair(order("Tipo A-Z", Prefs.Sort.TYPE, true), order("Tipo Z-A", Prefs.Sort.TYPE, false))
+        body.addView(Ui.line(this))
+        val grouped = Prefs.groupDays && Prefs.sort == Prefs.Sort.DATE
+        pair(
+            option("Agrupar por día", if (grouped) R.drawable.ic_check else 0, grouped) {
+                Prefs.groupDays = !grouped
+                // Agrupar solo tiene sentido por fecha: si no lo estaba, se ordena así.
+                if (!grouped && Prefs.sort != Prefs.Sort.DATE) Prefs.setSort(Prefs.Sort.DATE, false) else Prefs.save()
+                closePanel()
+                render()
+            },
+            option("Carpetas primero", if (Prefs.foldersFirst) R.drawable.ic_check else 0, Prefs.foldersFirst) {
+                Prefs.foldersFirst = !Prefs.foldersFirst
+                Prefs.save()
+                closePanel()
+                render()
+            },
+        )
+        body.addView(Ui.line(this))
+        heading("Vista de esta carpeta")
+        fun look(which: Prefs.View, icon: Int) = option(which.label, icon, view == which) {
+            Prefs.setView(here, which)
+            closePanel()
+            render()
+        }
+        pair(look(Prefs.View.DETAILS, R.drawable.ic_view_details), look(Prefs.View.LIST, R.drawable.ic_view_list))
+        pair(look(Prefs.View.ICONS, R.drawable.ic_apps), look(Prefs.View.BIG, R.drawable.ic_view_big))
+        if (Prefs.ownViews) pair(option("Usar «${view.label}» en todas las carpetas", 0, false) {
+            Prefs.setViewEverywhere(view)
+            closePanel()
+            render()
+        })
     }
 
     private fun closePanel() {
@@ -473,6 +548,8 @@ class MainActivity : Activity() {
             return note to texts
         }
 
+        if (open.kind == Panel.Kind.ORDER) return fillOrder(body)
+
         if (open.kind == Panel.Kind.PLACES) {
             if (!redraw(body, "lugares")) return
             fun places(label: String, icon: Int, paths: List<String>) {
@@ -503,8 +580,13 @@ class MainActivity : Activity() {
             if (moving.isNotEmpty()) {
                 open.total = heading("")
                 for (row in moving.take(MAX_ROWS)) {
-                    val item = row.clip.item
-                    val (note, texts) = entry(if (row.clip.move) R.drawable.ic_cut else R.drawable.ic_copy, item.name, "", null, null)
+                    val icon = when (row.kind) {
+                        Browser.Kind.COPY -> R.drawable.ic_copy
+                        Browser.Kind.MOVE -> R.drawable.ic_cut
+                        Browser.Kind.ZIP -> R.drawable.ic_zip
+                        Browser.Kind.UNZIP -> R.drawable.ic_unzip
+                    }
+                    val (note, texts) = entry(icon, row.name, "", null, null)
                     val line = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
                         max = 100
                         progressTintList = ColorStateList.valueOf(Ui.ACCENT)
@@ -679,6 +761,7 @@ class MainActivity : Activity() {
             }
         }
         if (filter == null) drawn.remove(filterBar)
+        renderFacts(filter.takeIf { connected })
         val one = s?.items?.values?.singleOrNull()
         val allPinned = s != null && s.items.values.all(Browser::isPinned)
         val anyFolder = s != null && s.items.values.any { it.isDir }
@@ -693,13 +776,19 @@ class MainActivity : Activity() {
         if (s == null) {
             add(R.drawable.ic_plus, "Crear") { askNew() }
             add(R.drawable.ic_filter, "Filtrar y buscar") { Browser.openFilter() }
-            add(R.drawable.ic_sort, "Ordenar") { sortMenu(it) }
+            add(R.drawable.ic_sort, "Ordenar") { togglePanel(Panel.Kind.ORDER) }
             add(R.drawable.ic_all, "Seleccionar todo") { Browser.select(Browser.visible()) }
             add(R.drawable.ic_more, "Más opciones") { folderMenu(it) }
         } else {
             for (move in listOf(false, true)) {
                 add(if (move) R.drawable.ic_cut else R.drawable.ic_copy, if (move) "Cortar" else "Copiar") { clipSelection(move, false) }
                 bar.getChildAt(bar.childCount - 1).setOnLongClickListener { clipSelection(move, true); true }
+            }
+            // Entre los resultados de una búsqueda no hay una carpeta clara donde dejarlo.
+            add(R.drawable.ic_zip, "Comprimir", Browser.found == null) { askCompress(selected()) }
+            bar.getChildAt(bar.childCount - 1).setOnLongClickListener {
+                if (Browser.found == null) Browser.compress(this, zipName(selected()), Archives.Kind.ZIP, null)
+                true
             }
             add(R.drawable.ic_rename, "Cambiar el nombre") {
                 val items = selected()
@@ -709,6 +798,32 @@ class MainActivity : Activity() {
             add(R.drawable.ic_more, "Más opciones") { itemMenu(it) }
             add(R.drawable.ic_delete, "Borrar") { askDelete() }
         }
+    }
+
+    /** Los datos por los que se puede filtrar, a un toque: escribir «:» o «>» en el móvil es lento. */
+    private fun renderFacts(filter: String?) {
+        facts.visibility = if (filter == null) View.GONE else View.VISIBLE
+        if (filter == null) return
+        val offered = Query.hints(filter)
+        val key = offered.map { it.text to Query.has(filter, it) }
+        val before = drawn[facts]
+        if (!redraw(facts, key)) return
+        facts.removeAllViews()
+        facts.addView(LinearLayout(this).apply {
+            setPadding(dp(8), 0, 0, 0)
+            for (fact in offered) addView(Ui.chip(context, fact.text, 0, if (Query.has(filter, fact)) Ui.ACCENT else Ui.CHIP) {
+                val next = Query.toggle(filterText.text.toString(), fact)
+                filterText.setText(next)
+                filterText.setSelection(filterText.text.length)
+            }.apply {
+                textSize = 14f
+                tooltipText = fact.about
+                contentDescription = "${fact.text}: ${fact.about}"
+                layoutParams = LinearLayout.LayoutParams(Ui.WRAP, dp(38)).apply { marginEnd = dp(6) }
+            })
+        })
+        // Al escribir se ofrecen otros, y los primeros son los que más encajan.
+        if ((before as? List<*>)?.size != offered.size) facts.scrollTo(0, 0)
     }
 
     private fun renderSnack() {
@@ -735,58 +850,234 @@ class MainActivity : Activity() {
 
     // ---------- lista ----------
 
+    /** Una fila de la lista: el título de un grupo, o los elementos que caben a lo ancho. */
+    private class Line(val title: String?, val items: List<RemoteItem>, val dark: Boolean, val last: Boolean)
+
     private inner class Rows : BaseAdapter() {
-        private var items = emptyList<RemoteItem>()
+        private var lines = emptyList<Line>()
         private var selected = emptySet<String>()
+        private var mode = Prefs.View.DETAILS
+        private var columns = 1
         private var shown: List<Any>? = null
 
         fun show(next: List<RemoteItem>) {
             val marked = Browser.selection?.items?.keys?.toSet().orEmpty()
+            val width = list.width
             // Repintar sin necesidad cortaría una pulsación larga.
-            val now = listOf(next, marked, unsent, Prefs.version, Browser.found != null)
+            val now = listOf(next, marked, unsent, Prefs.version, Browser.found != null, width, LocalDate.now(), Browser.path)
             if (now == shown) return
             shown = now
-            items = next
             selected = marked
+            // Los resultados de una búsqueda necesitan sitio para decir en qué carpeta están.
+            mode = if (Browser.found != null) Prefs.View.DETAILS else Prefs.viewOf(Browser.path)
+            columns = if (mode.cell == 0) 1 else maxOf(2, width / dp(mode.cell))
+            lines = build(next)
             notifyDataSetChanged()
         }
 
-        override fun getCount() = items.size
-        override fun getItem(position: Int) = items[position]
+        private fun build(items: List<RemoteItem>): List<Line> {
+            val made = ArrayList<Line>()
+            fun add(some: List<RemoteItem>, mark: Boolean = false) {
+                val chunks = some.chunked(columns)
+                chunks.forEachIndexed { i, chunk -> made += Line(null, chunk, i % 2 == 1, mark && i == chunks.lastIndex) }
+            }
+            val (pinned, rest) = items.partition(Browser::isPinned)
+            if (Prefs.groupDays && Prefs.sort == Prefs.Sort.DATE) {
+                val groups = (if (pinned.isEmpty()) emptyList() else listOf("Fijado" to pinned)) + Days.split(rest, Prefs.foldersFirst)
+                for ((title, group) in groups) {
+                    made += Line(title, group, false, false)
+                    add(group)
+                }
+            } else {
+                // Una línea separa lo fijado del resto.
+                add(pinned, mark = rest.isNotEmpty())
+                add(rest)
+            }
+            return made
+        }
+
+        override fun getCount() = lines.size
+        override fun getItem(position: Int) = lines[position]
         override fun getItemId(position: Int) = position.toLong()
+        override fun getViewTypeCount() = 1 + Prefs.View.entries.size
+        override fun getItemViewType(position: Int) = if (lines[position].title != null) 0 else 1 + mode.ordinal
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val view = convertView ?: create()
-            val row = view.tag as Row
-            val item = items[position]
-            val on = item.path in selected
-            val pinned = Browser.isPinned(item)
-            row.item = item
-            row.kind.show(item, on)
-            row.name.text = item.name
-            row.name.textSize = Prefs.textSize.toFloat()
+            val line = lines[position]
+            if (line.title != null) {
+                val row = convertView as? LinearLayout ?: header()
+                val all = line.items.all { it.path in selected }
+                (row.getChildAt(0) as TextView).text = line.title
+                (row.getChildAt(1) as TextView).text = "${line.items.size}"
+                row.getChildAt(2).apply {
+                    contentDescription = "${if (all) "Quitar de la selección" else "Seleccionar"}: ${line.title}"
+                    (this as android.widget.ImageButton).imageTintList = ColorStateList.valueOf(if (all) Ui.ACCENT else Ui.DIM)
+                    setOnClickListener { Browser.toggleAll(line.items) }
+                }
+                return row
+            }
+            if (mode == Prefs.View.DETAILS) {
+                val view = convertView ?: details()
+                fillDetails(view, line)
+                return view
+            }
+            val usable = (convertView as? LinearLayout)?.takeIf { it.tag == columns }
+            val view = usable ?: LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                tag = columns
+                addView(LinearLayout(context).apply {
+                    if (mode != Prefs.View.LIST) setPadding(dp(4), dp(2), dp(4), dp(2))
+                    repeat(columns) { addView(cell(), LinearLayout.LayoutParams(0, Ui.WRAP, 1f)) }
+                })
+                addView(divider(), LinearLayout.LayoutParams(Ui.MATCH, dp(2)))
+            }
+            view.getChildAt(1).visibility = if (line.last) View.VISIBLE else View.GONE
+            val cells = view.getChildAt(0) as LinearLayout
+            for (i in 0 until columns) {
+                val cell = cells.getChildAt(i)
+                val item = line.items.getOrNull(i)
+                cell.visibility = if (item == null) View.INVISIBLE else View.VISIBLE
+                if (item != null) fillCell(cell, item)
+            }
+            return view
+        }
+
+        private fun header() = LinearLayout(this@MainActivity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(6), dp(4), 0)
+            addView(Ui.text(context, "", 15f, Ui.ACCENT).apply { typeface = android.graphics.Typeface.DEFAULT_BOLD })
+            addView(Ui.text(context, "", 13f, Ui.DIM).apply { setPadding(dp(8), 0, 0, 0) }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+            addView(Ui.button(context, R.drawable.ic_all, "Seleccionar") {}, LinearLayout.LayoutParams(dp(48), dp(42)))
+        }
+
+        private fun divider() = View(this@MainActivity).apply { setBackgroundColor(Color.parseColor("#52525B")) }
+
+        private fun note(item: RemoteItem): String {
             val state = unsent[item.path]
-            val note = when {
+            return when {
                 state == SyncState.UPLOADING -> "Subiendo"
                 state != null -> "Sin subir"
                 Browser.found != null -> Disks.show(Paths.parent(item.path))
                 item.link.isNotEmpty() -> "Documento de Google"
-                pinned -> "Fijado"
+                Browser.isPinned(item) -> "Fijado"
                 else -> ""
             }
-            row.note.text = note
-            row.note.setTextColor(if (state != null) Ui.WARN else Ui.DIM)
-            row.note.visibility = if (note.isEmpty()) View.GONE else View.VISIBLE
+        }
+
+        private fun fillDetails(view: View, line: Line) {
+            val row = view.tag as Row
+            val item = line.items[0]
+            val on = item.path in selected
+            row.item = item
+            row.kind.show(item, on)
+            row.name.text = item.name
+            row.name.textSize = Prefs.textSize.toFloat()
+            row.note.text = note(item)
+            row.note.setTextColor(if (unsent[item.path] != null) Ui.WARN else Ui.DIM)
+            row.note.visibility = if (row.note.text.isEmpty()) View.GONE else View.VISIBLE
             row.size.text = if (item.isDir) "" else size(item.size)
             row.size.visibility = if (item.isDir) View.GONE else View.VISIBLE
             row.date.text = moment(item, dates)
-            view.setBackgroundColor(if (on) Ui.SELECTED else if (position % 2 == 1) Ui.ODD else Ui.BACKGROUND)
-            // Una línea separa lo fijado del resto.
-            row.line.visibility = if (pinned && !(items.getOrNull(position + 1)?.let(Browser::isPinned) ?: true)) View.VISIBLE else View.GONE
-            return view
+            view.setBackgroundColor(if (on) Ui.SELECTED else if (line.dark) Ui.ODD else Ui.BACKGROUND)
+            row.line.visibility = if (line.last) View.VISIBLE else View.GONE
         }
 
-        private fun create(): View {
+        private fun fillCell(view: View, item: RemoteItem) {
+            val cell = view.tag as Cell
+            val on = item.path in selected
+            cell.item = item
+            cell.name.text = item.name
+            cell.name.textSize = Prefs.textSize - if (mode == Prefs.View.LIST) 0.5f else 2f
+            cell.name.setTextColor(if (unsent[item.path] != null) Ui.WARN else Ui.TEXT)
+            view.background = Ui.ripple(if (on) Ui.SELECTED else 0, dp(8).toFloat())
+            view.contentDescription = item.name
+            val mark = cell.mark
+            if (mark == null) return cell.kind.show(item, on)
+            cell.kind.show(item, false)
+            cell.kind.contentDescription = null
+            mark.contentDescription = "${if (on) "Quitar de la selección" else "Seleccionar"} ${item.name}"
+            mark.setImageResource(if (on) R.drawable.ic_check else 0)
+            ((mark.background as android.graphics.drawable.InsetDrawable).drawable as android.graphics.drawable.GradientDrawable).setColor(if (on) Ui.ACCENT else 0x66000000)
+            val picture = cell.picture!!
+            val image = Thumbs.get(this@MainActivity, item, dp(mode.cell), { cell.item == item }) {
+                picture.setImageBitmap(it)
+                picture.visibility = View.VISIBLE
+                cell.kind.visibility = View.INVISIBLE
+            }
+            picture.setImageBitmap(image)
+            picture.visibility = if (image == null) View.INVISIBLE else View.VISIBLE
+            cell.kind.visibility = if (image == null) View.VISIBLE else View.INVISIBLE
+        }
+
+        /**
+         * En la lista, como siempre: el icono elige y el nombre abre. En los iconos la imagen es casi todo lo que hay:
+         * tocarla abre, y elige el círculo de la esquina. Con algo ya elegido, tocar elige.
+         */
+        private fun cell(): View {
+            val cell = Cell()
+            val context = this@MainActivity
+            cell.name = Ui.text(context, "", 14f).apply { typeface = mono }
+            val open = View.OnClickListener { if (inSelection() && cell.mark != null) Browser.toggle(cell.item) else activate(cell.item) }
+            val choose = View.OnLongClickListener { Browser.toggle(cell.item); true }
+            if (mode == Prefs.View.LIST) {
+                cell.kind = KindView(context, 0.72f).apply {
+                    background = Ui.ripple(0)
+                    setOnClickListener { Browser.toggle(cell.item) }
+                }
+                cell.name.maxLines = 1
+                cell.name.ellipsize = TextUtils.TruncateAt.MIDDLE
+                cell.name.gravity = Gravity.CENTER_VERTICAL
+                return LinearLayout(context).apply {
+                    addView(cell.kind, LinearLayout.LayoutParams(dp(44), dp(46)))
+                    addView(cell.name, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(4) })
+                    setOnClickListener(open)
+                    setOnLongClickListener(choose)
+                    tag = cell
+                }
+            }
+            val big = mode == Prefs.View.BIG
+            cell.kind = KindView(context, if (big) 2.6f else 1.7f).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+            val picture = android.widget.ImageView(context).apply {
+                scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(6).toFloat(); setColor(Ui.SURFACE) }
+                clipToOutline = true
+            }
+            cell.picture = picture
+            val mark = android.widget.ImageButton(context).apply {
+                val dot = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(Color.WHITE)
+                    setStroke(dp(1), 0xB0FFFFFF.toInt())
+                }
+                background = android.graphics.drawable.InsetDrawable(dot, dp(8))
+                setPadding(dp(11), dp(11), dp(11), dp(11))
+                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                imageTintList = ColorStateList.valueOf(Color.WHITE)
+                setOnClickListener { Browser.toggle(cell.item) }
+            }
+            cell.mark = mark
+            cell.name.maxLines = 2
+            cell.name.ellipsize = TextUtils.TruncateAt.MIDDLE
+            cell.name.gravity = Gravity.CENTER_HORIZONTAL
+            cell.name.setPadding(dp(2), dp(4), dp(2), dp(2))
+            return LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                addView(FrameLayout(context).apply {
+                    addView(cell.kind)
+                    addView(picture)
+                    addView(mark, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP or Gravity.START))
+                }, LinearLayout.LayoutParams(Ui.MATCH, dp(if (big) 150 else 88)))
+                // Siempre dos líneas de alto, para que las filas queden parejas.
+                cell.name.minLines = 2
+                addView(cell.name, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+                setOnClickListener(open)
+                setOnLongClickListener(choose)
+                tag = cell
+            }
+        }
+
+        private fun details(): View {
             val row = Row()
             val context = this@MainActivity
             row.kind = KindView(context).apply {
@@ -797,7 +1088,7 @@ class MainActivity : Activity() {
             row.note = Ui.text(context, "", 12.5f, Ui.DIM)
             row.size = Ui.text(context, "", 13f, Ui.DIM).apply { typeface = mono; gravity = Gravity.END }
             row.date = Ui.text(context, "", 12f, Color.parseColor("#7C7C86")).apply { gravity = Gravity.END }
-            row.line = View(context).apply { setBackgroundColor(Color.parseColor("#52525B")) }
+            row.line = divider()
             val names = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(row.name)
@@ -830,6 +1121,14 @@ class MainActivity : Activity() {
                 tag = row
             }
         }
+    }
+
+    private class Cell {
+        lateinit var item: RemoteItem
+        lateinit var kind: KindView
+        lateinit var name: TextView
+        var picture: android.widget.ImageView? = null
+        var mark: android.widget.ImageButton? = null
     }
 
     private class Row {
@@ -923,26 +1222,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun sortMenu(anchor: View) {
-        fun option(sort: Prefs.Sort, label: String, up: String, down: String) =
-            (if (Prefs.sort == sort) "✓ $label (${if (Prefs.ascending) up else down})" else label) to {
-                Prefs.setSort(sort)
-                render()
-            }
-        menu(
-            anchor,
-            option(Prefs.Sort.NAME, "Nombre", "A a Z", "Z a A"),
-            option(Prefs.Sort.DATE, "Fecha", "antiguos primero", "recientes primero"),
-            option(Prefs.Sort.SIZE, "Tamaño", "menor primero", "mayor primero"),
-            option(Prefs.Sort.TYPE, "Tipo", "A a Z", "Z a A"),
-            (if (Prefs.foldersFirst) "✓ Carpetas primero" else "Carpetas primero") to {
-                Prefs.foldersFirst = !Prefs.foldersFirst
-                Prefs.save()
-                render()
-            },
-        )
-    }
-
     private fun folderMenu(anchor: View) {
         val path = Browser.path
         menu(
@@ -974,7 +1253,6 @@ class MainActivity : Activity() {
                 Prefs.setPinned(Browser.path, items.map { it.name }, !items.all(Browser::isPinned))
                 Browser.clearSelection()
             },
-            if (Browser.found != null) null else "Comprimir…" to { askCompress(items) },
             if (one == null || !one.isDir) null else "Abrir en otra pestaña" to {
                 Browser.clearSelection()
                 Browser.addTab(one.path)
@@ -1022,9 +1300,12 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun zipName(items: List<RemoteItem>) =
+        items.singleOrNull()?.let { if (it.isDir) it.name else it.name.substringBeforeLast('.') } ?: Disks.label(Browser.path)
+
     private fun askCompress(items: List<RemoteItem>) {
         val name = EditText(this).apply {
-            setText(items.singleOrNull()?.let { if (it.isDir) it.name else it.name.substringBeforeLast('.') } ?: Disks.label(Browser.path))
+            setText(zipName(items))
             isSingleLine = true
             typeface = mono
             hint = "Nombre"
@@ -1526,7 +1807,7 @@ class MainActivity : Activity() {
 
     /** Panel sobre la lista: lo copiado y su avance, o las carpetas donde pegar. */
     private class Panel(val kind: Kind, val shade: View, val body: LinearLayout, val added: List<Browser.Clip>) {
-        enum class Kind { CLIPS, PLACES }
+        enum class Kind { CLIPS, PLACES, ORDER }
 
         var total: TextView? = null
         val live = LinkedHashMap<Browser.Moving, Pair<TextView, ProgressBar>>()

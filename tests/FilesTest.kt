@@ -56,6 +56,43 @@ fun filesTests() {
         disk.trash.cleanUp(Long.MAX_VALUE); check(disk.trash.list().isEmpty())
         check(fails { disk.list("no existe") } is IOException && fails { disk.file("../x") } is IOException)
     }
+    test("filtro por fecha, tamaño y tipo, como en DOCFiles") {
+        val u = java.time.ZoneOffset.UTC; val hoy = java.time.LocalDate.of(2026, 12, 24)
+        fun f(name: String, size: Long = 0, day: String = "2026-12-24", dir: Boolean = false) = RemoteItem(name, "movil:$name", dir, size, if (day.isEmpty()) "" else "${day}T12:00:00Z")
+        fun q(text: String, item: RemoteItem, folder: String = "") = Query(text, hoy, u).matches(item, folder)
+        fun d(word: String, vararg days: String) = days.map { q(word, f("x", 0, it)) }
+        check(d(":hoy", "2026-12-24", "2026-12-23") == listOf(true, false) && d(":ayer", "2026-12-24", "2026-12-23") == listOf(false, true))
+        check(d(":semana", "2026-12-21", "2026-12-20") == listOf(true, false) && d(":7d", "2026-12-18", "2026-12-17") == listOf(true, false))
+        check(d(":mes", "2026-12-01", "2026-11-30") == listOf(true, false) && d(":año", "2026-01-01", "2025-12-31") == listOf(true, false))
+        check(d(":2025", "2025-01-01", "2025-12-31", "2026-01-01") == listOf(true, true, false) && d(":2024-2", "2024-02-29", "2024-03-01") == listOf(true, false))
+        check(d(":2026-3-5", "2026-03-05", "2026-03-06") == listOf(true, false) && d(":hoy :ayer", "2026-12-24", "2026-12-23", "2026-12-22") == listOf(true, true, false))
+        check(!q(":hoy", f("x", 0, "")) && q(":hoy", f("x", dir = true)))
+        for (w in listOf(":0d", ":2026-13", ":202", ":", ":ho", ":2026-", ":d", ":99999999999999999999d", ":2026-1-2-3", ">", ">mb", ">1x", "<1.2.3")) check(Query(w, hoy, u).isEmpty) { w }
+        check(q(">10mb", f("a", (10L shl 20) + 1)) && !q(">10mb", f("a", 10L shl 20)) && q("<1,5g", f("a", 3L shl 28)) && q(">3", f("a", 4L shl 20)) && !q("<1mb", f("a", -1)) && !q(">1b", f("a", 9, dir = true)))
+        val mix = "Acta :foto >1kb :vídeo mayo"
+        check(q(mix, f("mayo ACTA.JPG", 2000)) && q(mix, f("Acta de mayo.mp4", 2000)) && !q(mix, f("acta mayo.pdf", 2000)) && !q(mix, f("acta mayo.jpg", 900)) && !q(mix, f("acta.jpg", 2000)))
+        check(q(":carpeta", f("x", dir = true)) && !q(":carpeta", f("x")) && q("infor/", f("Informes", dir = true)) && !q("infor/", f("informe")) && q("a:b", f("a:b")))
+        check(q("2026 presu", f("Presupuesto.xlsx"), "Cuentas/2026") && !q("2026 presu", f("otro.xlsx"), "Cuentas/2026 presu") && !q("2026 presu", f("Presupuesto.xlsx")))
+        fun h(text: String) = Query.hints(text, hoy).map { it.text }
+        val all = Query.FACTS.size
+        check(h("acta :v") == listOf(":vídeo") && h(":cod") == listOf(":código") && h(":musi") == listOf(":audio") && h(":xyz").isEmpty() && h("").size == all && h("acta :hoy").size == all && h("x >").all { it[0] == '>' })
+        fun t(text: String, fact: String) = Query.toggle(text, Query.FACTS.first { it.text == fact }, hoy)
+        check(t("acta :v", ":vídeo") == "acta :vídeo " && t("", ":hoy") == ":hoy " && t("acta", ":hoy") == "acta :hoy " && t("acta :hoy x", ":hoy") == "acta x " && t(">1mb a ", ">10mb") == "a >10mb " && t(":hoy", ":foto") == ":hoy :foto ")
+        check(Query.FACTS.all { !Query(it.text, hoy, u).isEmpty })
+    }
+    test("agrupar por día: hoy, ayer, la semana pasada, el mes pasado") {
+        fun g(today: String, day: String) = Days.title(java.time.LocalDate.parse(day), java.time.LocalDate.parse(today))
+        val jueves = "2026-12-24"
+        check(listOf("24", "23", "22", "21", "20", "19", "18", "14", "13", "01").map { g(jueves, "2026-12-$it") } ==
+            listOf("Hoy", "Ayer", "Antes de ayer", "Hace 3 días", "Hace 4 días", "Hace 5 días", "La semana pasada", "La semana pasada", "Este mes", "Este mes"))
+        check(g(jueves, "2026-11-30") == "El mes pasado" && g(jueves, "2026-10-31") == "Octubre" && g(jueves, "2025-12-31") == "Diciembre de 2025" && g(jueves, "2026-12-25") == "Con fecha futura")
+        check(g("2026-12-27", "2026-12-21") == "Hace 6 días" && g("2026-12-27", "2026-12-20") == "La semana pasada" && g("2027-01-02", "2026-12-20") == "El mes pasado")
+        val u = java.time.ZoneOffset.UTC
+        fun i(n: String, day: String, dir: Boolean = false) = RemoteItem(n, "movil:$n", dir, 0, "${day}T10:00:00Z")
+        val list = listOf(i("b", "2026-12-01", true), i("a", "2026-12-24"), i("c", "2026-12-24"), i("d", "2026-12-23"))
+        check(Days.split(list, true, java.time.LocalDate.parse(jueves), u).map { it.first to it.second.size } == listOf("Carpetas" to 1, "Hoy" to 2, "Ayer" to 1))
+        check(Days.split(list, false, java.time.LocalDate.parse(jueves), u).first().first == "Este mes" && Days.title(null, java.time.LocalDate.parse(jueves)) == "Sin fecha")
+    }
     test("restos de una copia cortada: se quitan al volver, y solo ellos") { d ->
         val notes = File(d, "notas"); Parts.open(notes)
         val part = Parts.make(d).apply { writeText("a medias") }; val mine = File(d, "mio.txt").apply { writeText("mío") }

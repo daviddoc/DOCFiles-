@@ -174,9 +174,8 @@ def _():
     tap("carpeta", long=True)
     tap("uno.md", long=True)
     shot("seleccion")
-    tap("Más opciones")
-    shot("menu-seleccion")
-    tap("Comprimir…")
+    shot("barra-con-comprimir")
+    tap("Comprimir")
     tap("Contraseña (opcional)")
     write("clave")
     shot("dialogo-comprimir")
@@ -206,8 +205,7 @@ def _():
 def _():
     pruebas()
     tap("dos.md", long=True)
-    tap("Más opciones")
-    tap("Comprimir…")
+    tap("Comprimir")
     tap("7Z")
     tap("Contraseña (opcional)")
     write("abc")
@@ -359,6 +357,123 @@ def _():
     write("cinco")
     sh("input keyevent 66")
     ok("busca en las subcarpetas", find("cinco.md"))
+
+
+@step("filtro-por-datos")
+def _():
+    sh(f"mkdir -p {BASE}/vistas/dentro; cd {BASE}/vistas; echo a > hoy.md; echo b > viejo.md; echo c > ayer.txt; echo d > dentro/hondo.md; head -c 3000000 /dev/zero > grande.bin")
+    for name, ago in [("viejo.md", 400), ("ayer.txt", 1), ("grande.bin", 3)]:
+        sh(f"touch -d @$(( $(date +%s) - {ago} * 86400 )) {BASE}/vistas/{name}")
+    pruebas()
+    tap("vistas")
+    seen = lambda: {n for n in ["hoy.md", "viejo.md", "ayer.txt", "grande.bin", "dentro"] if n in [x["text"] for x in nodes()]}
+    tap("Filtrar y buscar")
+    shot("filtro-datos")
+    tap(":hoy")
+    ok(":hoy a un toque", seen() == {"hoy.md", "dentro"}, str(seen()))
+    tap(":ayer")
+    ok("dos fechas suman", seen() == {"hoy.md", "dentro", "ayer.txt"}, str(seen()))
+    tap(":hoy")
+    tap(":ayer")
+    ok("otro toque lo quita", len(seen()) == 5, str(seen()))
+    write(">1mb")
+    ok(">1mb escrito", seen() == {"grande.bin"}, str(seen()))
+    tap("Cerrar el filtro")
+    tap("Filtrar y buscar")
+    write("ho :doc")
+    sh("input keyevent 66")
+    ok("busca en las subcarpetas por nombre y tipo", find("hondo.md") and seen() == {"hoy.md"}, str(seen()))
+    shot("busqueda-datos")
+
+
+@step("tirar-para-actualizar")
+def _():
+    pruebas()
+    tap("vistas")
+    sh(f"echo x > {BASE}/vistas/nuevo.md")
+    ok("aún no se ve", find("nuevo.md", wait=1) is None)
+    x, y = at(find("hoy.md"))
+    sh(f"input swipe {x} {y} {x} {y + 900} 500")
+    ok("al tirar hacia abajo se actualiza", find("nuevo.md", wait=6))
+    ok("y no abre ni selecciona nada", find("vistas") and find("seleccionado", part=True, wait=1) is None)
+
+
+@step("ordenar-y-agrupar")
+def _():
+    pruebas()
+    tap("vistas")
+    tap("Ordenar")
+    shot("panel-orden")
+    texts = [x["text"] for x in nodes()]
+    ok("un botón por cada sentido", all(o in texts for o in ["Nombre A-Z", "Nombre Z-A", "Fecha: recientes", "Fecha: antiguos", "Tamaño: mayor", "Tamaño: menor", "Tipo A-Z", "Tipo Z-A"]), str(texts))
+    order = lambda: [x["text"] for x in sorted((n for n in nodes() if n["text"] in ("hoy.md", "viejo.md", "ayer.txt", "grande.bin", "nuevo.md")), key=lambda n: at(n)[1])]
+    tap("Nombre Z-A")
+    ok("Z-A", order() == ["viejo.md", "nuevo.md", "hoy.md", "grande.bin", "ayer.txt"], str(order()))
+    tap("Ordenar")
+    tap("Agrupar por día")
+    texts = [x["text"] for x in nodes()]
+    ok("agrupa por día", all(g in texts for g in ["Carpetas", "Hoy", "Ayer", "Hace 3 días"]), str(texts))
+    shot("agrupado")
+    tap("Seleccionar: Hoy")
+    ok("elige un grupo entero", find("2 seleccionados", part=True))
+    sh("input keyevent 4")
+
+
+@step("vistas")
+def _():
+    for i, color in enumerate(["#c0392b", "#27ae60", "#2980b9"]):
+        Image.new("RGB", (800, 600), color).save(f"/tmp/foto{i}.png")
+        adb("push", f"/tmp/foto{i}.png", f"{BASE}/vistas/foto{i}.png")
+    pruebas()
+    tap("vistas")
+    for label in ["Iconos grandes", "Lista", "Iconos"]:
+        tap("Ordenar")
+        tap(label)
+        ok(f"vista {label}", find("foto1.png"))
+        time.sleep(1)
+        shot("vista-" + label.replace(" ", "-"))
+    tap("Seleccionar foto1.png")
+    ok("el círculo selecciona", find("1 seleccionado", part=True))
+    shot("iconos-seleccion")
+    sh("input keyevent 4")
+    pruebas()
+    ok("las demás carpetas siguen como estaban", find("12/", part=True))
+    tap("vistas")
+    ok("cada carpeta recuerda la suya", find("Hoy") and find("Seleccionar foto1.png"))
+    tap("dentro")
+    ok("en iconos, tocar abre", find("hondo.md"))
+    home()
+    pruebas()
+    tap("vistas")
+    tap("Ordenar")
+    tap("Detallada")
+    tap("Ordenar")
+    tap("Agrupar por día")
+    tap("Ordenar")
+    tap("Nombre A-Z")
+    ok("vuelve a la detallada", find("Hoy", wait=1) is None and find("foto1.png"))
+    sh(f"rm -r {BASE}/vistas")
+
+
+@step("comprimir-con-avance")
+def _():
+    sh(f"mkdir -p {BASE}/pesado; head -c 700000000 /dev/urandom > {BASE}/pesado/datos.bin")
+    pruebas()
+    tap("pesado", long=True)
+    tap("Comprimir", long=True)
+    ok("comprimir enseña su avance", find("Trabajos en marcha", wait=8))
+    shot("comprimiendo")
+    tap("Trabajos en marcha")
+    time.sleep(1)
+    shot("panel-comprimiendo")
+    sh("input keyevent 4")
+    ok("la pulsación larga crea el ZIP sin preguntar", until(lambda: exists("pesado.zip"), 150))
+    ok("sin restos", until(lambda: not sh(f"find {BASE} -name '.docfiles-parte*'"), 10))
+    tap("pesado.zip")
+    tap("Extraer aquí")
+    ok("extraer enseña su avance", find("Trabajos en marcha", wait=8))
+    ok("y sale igual", until(lambda: exists("pesado (2)/datos.bin") or exists("pesado (2)/pesado/datos.bin"), 150), sh(f"ls {BASE}"))
+    sh(f"rm -rf {BASE}/pesado*")
 
 
 def new(text):
@@ -580,10 +695,10 @@ def _():
     tap("DOCFiles-pruebas")
     tap("destino")
     tap("Pegar: 2 elementos", long=True)
-    ok("el icono enseña el avance", find("Copias en marcha", wait=15))
+    ok("el icono enseña el avance", find("Trabajos en marcha", wait=15))
     time.sleep(3)
     shot("cuadrado")
-    tap("Copias en marcha")
+    tap("Trabajos en marcha")
     time.sleep(2)
     shot("panel-avance")
     # Con el servidor parado el avance se detiene y se puede leer la pantalla.
@@ -598,8 +713,8 @@ def _():
     tap("carpeta", long=True)
     ok("mientras copia se puede seleccionar", find("1 seleccionado", part=True, wait=5))
     sh("input keyevent 4")
-    if find("Copias en marcha", wait=2):
-        tap("Copias en marcha")
+    if find("Trabajos en marcha", wait=2):
+        tap("Trabajos en marcha")
         subprocess.run("sudo pkill -STOP smbd", shell=True)
         time.sleep(6)
         tap("Cancelar")

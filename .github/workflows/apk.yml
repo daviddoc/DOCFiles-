@@ -46,7 +46,7 @@ jobs:
           S=app/src/main/kotlin/es/doc/docfilesplus
           gradle --no-daemon -q :app:pruebasLibs
           L=$(ls app/build/pruebas/*.jar | tr '\n' ':')
-          kotlinc -cp "$L" $S/{WorkStore,Syncer,Office,Paths,LocalDisk,Archives,Rename,Create}.kt tests/*.kt -include-runtime -d /tmp/pruebas.jar
+          kotlinc -cp "$L" $S/{WorkStore,Syncer,Office,Paths,LocalDisk,Archives,Rename,Create,Query}.kt tests/*.kt -include-runtime -d /tmp/pruebas.jar
           java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -cp "/tmp/pruebas.jar:$L" SyncerTestKt
 
       - name: Compilar el motor para Android

@@ -10,6 +10,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.content.res.ColorStateList
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -19,6 +20,7 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import kotlin.math.abs
 
@@ -118,13 +120,13 @@ object Ui {
 }
 
 /** Icono de cada elemento: carpeta, hoja con su extensión o marca de selección. */
-class KindView(context: Context) : View(context) {
+class KindView(context: Context, zoom: Float = 1f) : View(context) {
     private var isDir = false
     private var checked = false
     private var label = ""
     private val folder = context.getDrawable(R.drawable.ic_folder)!!.mutate().apply { setTint(Ui.FOLDER) }
     private val check = context.getDrawable(R.drawable.ic_check)!!.mutate().apply { setTint(Color.WHITE) }
-    private val unit = context.resources.displayMetrics.density
+    private val unit = context.resources.displayMetrics.density * zoom
     private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1.5f * unit
@@ -185,7 +187,7 @@ class ClipView(context: Context) : View(context) {
         if (this.count == count && this.percent == percent && contentDescription != null) return
         this.count = count
         this.percent = percent
-        contentDescription = if (percent != null) "Copias en marcha" else "Pegar: ${Browser.count(count)}"
+        contentDescription = if (percent != null) "Trabajos en marcha" else "Pegar: ${Browser.count(count)}"
         invalidate()
     }
 
@@ -223,19 +225,47 @@ class ClipView(context: Context) : View(context) {
     }
 }
 
-/** Deslizar en horizontal cambia de pestaña; en vertical, se desplaza la lista. */
-class SwipeLayout(context: Context, private val onSwipe: (right: Boolean) -> Unit) : FrameLayout(context) {
+/** Deslizar en horizontal cambia de pestaña; en vertical, se desplaza la lista y, si ya está arriba, se actualiza. */
+class SwipeLayout(
+    context: Context,
+    /** ¿Está la lista arriba del todo? */
+    private val atTop: () -> Boolean,
+    private val onPull: () -> Unit,
+    private val onSwipe: (right: Boolean) -> Unit,
+) : FrameLayout(context) {
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private val reach = Ui.dp(context, 64).toFloat()
     private var x = 0f
     private var y = 0f
+    private var pulling = false
+    private var since = 0L
+    private val wheel = ProgressBar(context).apply {
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Ui.CHIP) }
+        indeterminateTintList = ColorStateList.valueOf(Ui.ACCENT)
+        val pad = Ui.dp(context, 8)
+        setPadding(pad, pad, pad, pad)
+        elevation = Ui.dp(context, 6).toFloat()
+        visibility = View.GONE
+    }
+
+    /** Después de añadir lo demás, para que quede encima. */
+    fun addWheel() = addView(wheel, LayoutParams(Ui.dp(context, 42), Ui.dp(context, 42), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+
+    private fun pulls(e: MotionEvent) =
+        e.pointerCount == 1 && e.y - y > slop && e.y - y > abs(e.x - x) * 1.5f && atTop()
 
     override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 x = e.x
                 y = e.y
+                pulling = false
             }
             MotionEvent.ACTION_MOVE -> {
+                if (pulls(e)) {
+                    pulling = true
+                    return true
+                }
                 val dx = abs(e.x - x)
                 return e.pointerCount == 1 && dx > slop * 2 && dx > abs(e.y - y) * 2
             }
@@ -244,10 +274,49 @@ class SwipeLayout(context: Context, private val onSwipe: (right: Boolean) -> Uni
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (e.actionMasked == MotionEvent.ACTION_UP) {
-            val dx = e.x - x
-            if (abs(dx) > Ui.dp(context, 56) && abs(dx) > abs(e.y - y) * 1.5f) onSwipe(dx > 0)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                // Sobre una carpeta vacía no hay lista que reciba el gesto y llega aquí directamente.
+                if (!pulling && pulls(e) && abs(e.x - x) < slop * 2) pulling = true
+                if (pulling) follow(((e.y - y - slop) / 2).coerceIn(0f, reach * 1.3f))
+            }
+            MotionEvent.ACTION_UP -> {
+                val dx = e.x - x
+                if (pulling) {
+                    if (wheel.translationY + wheel.height >= reach) {
+                        since = SystemClock.uptimeMillis()
+                        onPull()
+                    } else {
+                        hide()
+                    }
+                } else if (abs(dx) > Ui.dp(context, 56) && abs(dx) > abs(e.y - y) * 1.5f) {
+                    onSwipe(dx > 0)
+                }
+                pulling = false
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                if (pulling) hide()
+                pulling = false
+            }
         }
         return true
+    }
+
+    private fun follow(distance: Float) {
+        wheel.removeCallbacks(hiding)
+        wheel.visibility = View.VISIBLE
+        wheel.translationY = distance - wheel.height
+        wheel.alpha = (distance / reach).coerceIn(0.2f, 1f)
+    }
+
+    private val hiding = Runnable { wheel.visibility = View.GONE }
+    private fun hide(after: Long = 0) {
+        wheel.removeCallbacks(hiding)
+        wheel.postDelayed(hiding, after)
+    }
+
+    /** Ya se ha leído la carpeta. La rueda se ve un momento aunque haya sido inmediato, para que se note que ha respondido. */
+    fun done() {
+        if (!pulling && wheel.visibility == View.VISIBLE) hide(maxOf(0, since + 450 - SystemClock.uptimeMillis()))
     }
 }

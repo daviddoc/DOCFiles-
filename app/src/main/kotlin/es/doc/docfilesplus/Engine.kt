@@ -22,6 +22,7 @@ object Engine {
         into.mkdirs()
         watch.check()
         watch.onCancel = { Bridge.cancelRar() }
+        watch.outside = { Bridge.rarProgress() }
         try {
             Bridge.extractRar(archive.path, password.orEmpty(), into.path)
         } catch (e: Exception) {
@@ -30,6 +31,8 @@ object Engine {
             throw EngineException(e.message ?: "No se ha podido extraer el RAR")
         } finally {
             watch.onCancel = {}
+            val done = Bridge.rarProgress()
+            watch.outside = { done }
         }
     }
 
@@ -42,7 +45,7 @@ object Engine {
 
     fun previousName(path: String): String = Bridge.previousName(path)
 
-    fun rarProgress(): Long = Bridge.rarProgress()
+    fun rarSize(archive: File, password: String?): Long = Bridge.rarSize(archive.path, password.orEmpty())
 
     fun call(method: String, input: JSONObject = JSONObject()): JSONObject {
         val result = Bridge.call(method, input.toString())

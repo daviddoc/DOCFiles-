@@ -8,6 +8,10 @@ import org.json.JSONObject
 /** Ajustes y listas de la persona. Se guardan al momento y se pueden exportar. */
 object Prefs {
     enum class Sort { NAME, SIZE, DATE, TYPE }
+    /** Las de DOCFiles de escritorio. [cell] es el ancho mínimo de cada elemento; 0, uno por fila. */
+    enum class View(val label: String, val cell: Int) {
+        DETAILS("Detallada", 0), LIST("Lista", 170), ICONS("Iconos", 104), BIG("Iconos grandes", 168)
+    }
     enum class TabsPlace { BOTTOM, TOP, SIDEBAR }
 
     private var store: SharedPreferences? = null
@@ -32,6 +36,22 @@ object Prefs {
         private set
     var foldersFirst = true
     var showHidden = false
+    var groupDays = false
+
+    /** Vista de las carpetas en las que no se ha elegido otra. */
+    var view = View.DETAILS
+    private var views = mapOf<String, View>()
+    fun viewOf(folder: String) = views[folder] ?: view
+    val ownViews get() = views.isNotEmpty()
+
+    fun setView(folder: String, chosen: View) {
+        // Las últimas elegidas van al final: si hay demasiadas, se olvidan las más antiguas.
+        views = ((views - folder).toList() + (folder to chosen)).takeLast(VIEWS).toMap()
+        save()
+    }
+
+    fun setViewEverywhere(chosen: View) { view = chosen; views = emptyMap(); save() }
+
     var showConnections = true
     var stripHistory = 5
     var textSize = 15
@@ -64,7 +84,7 @@ object Prefs {
 
     fun setStart(path: String) { startFolder = path; save() }
     fun setTabs(paths: List<String>) { if (paths != tabs) { tabs = paths; save() } }
-    fun setSort(by: Sort) { ascending = if (sort == by) !ascending else true; sort = by; save() }
+    fun setSort(by: Sort, up: Boolean) { sort = by; ascending = up; save() }
     fun setEditor(ext: String, app: String?) { editors = if (app == null) editors - ext else editors + (ext to app); save() }
     fun forgetEditors() { editors = emptyMap(); save() }
 
@@ -108,6 +128,7 @@ object Prefs {
             }
         }
         pins = names.filterValues { it.isNotEmpty() }
+        views = views.mapKeys { f(it.key) }
         save()
     }
 
@@ -115,10 +136,12 @@ object Prefs {
         favorites = favorites.filterNot { Paths.inside(it, path) }
         history = history.filterNot { Paths.inside(it, path) }
         pins = pins.filterKeys { !Paths.inside(it, path) }
+        views = views.filterKeys { !Paths.inside(it, path) }
         setPinned(Paths.parent(path), listOf(Paths.name(path)), false)
     }
 
     private const val HISTORY = 30
+    private const val VIEWS = 500
 
     /** Las rutas llevan delante el sitio: onedrive:, movil:… */
     fun write(): JSONObject = JSONObject()
@@ -127,7 +150,8 @@ object Prefs {
         .put("pestanas", paths(tabs)).put("favoritos", paths(favorites)).put("historial", paths(history))
         .put("fijados", JSONObject().also { o -> pins.forEach { (k, v) -> o.put(k, JSONArray(v)) } })
         .put("editores", JSONObject(editors))
-        .put("orden", sort.name).put("ascendente", ascending)
+        .put("orden", sort.name).put("ascendente", ascending).put("porDias", groupDays)
+        .put("vista", view.name).put("vistas", JSONObject().also { o -> views.forEach { (k, v) -> o.put(k, v.name) } })
         .put("carpetasPrimero", foldersFirst).put("ocultos", showHidden).put("conexiones", showConnections)
         .put("historialEnTira", stripHistory).put("letra", textSize).put("lugarPestanas", tabsPlace.name)
 
@@ -155,6 +179,9 @@ object Prefs {
         val apps = o.optJSONObject("editores") ?: JSONObject()
         val newEditors = apps.keys().asSequence().associateWith { apps.getString(it) }
         val newSort = Sort.valueOf(o.optString("orden", Sort.NAME.name))
+        fun view(name: String) = View.entries.firstOrNull { it.name == name } ?: View.DETAILS
+        val seen = o.optJSONObject("vistas") ?: JSONObject()
+        val newViews = seen.keys().asSequence().filter(::known).associate { path(it) to view(seen.getString(it)) }
         val newStart = path(o.optString("inicio", "onedrive:")).takeIf(::known) ?: "onedrive:"
         val newPlace = TabsPlace.valueOf(o.optString("lugarPestanas", TabsPlace.BOTTOM.name))
 
@@ -166,6 +193,9 @@ object Prefs {
         editors = newEditors
         sort = newSort
         tabsPlace = newPlace
+        views = newViews
+        view = view(o.optString("vista"))
+        groupDays = o.optBoolean("porDias", false)
         ascending = o.optBoolean("ascendente", true)
         foldersFirst = o.optBoolean("carpetasPrimero", true)
         showHidden = o.optBoolean("ocultos", false)

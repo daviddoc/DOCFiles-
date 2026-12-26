@@ -8,8 +8,12 @@ Gestor de archivos para Android con SMB, FTP y OneDrive. Su requisito principal 
 
 - Tocar el icono selecciona; tocar el nombre abre.
 - Pestañas que se cambian deslizando, favoritos, historial y elementos fijados arriba.
-- Al seleccionar, una tira copia o mueve a otra pestaña, a una carpeta reciente o a un favorito.
-- Filtra al escribir y, con Intro, busca en las subcarpetas.
+- Copiar y cortar llevan lo seleccionado al icono de la cabecera, desde donde se pega de uno en uno o todo a la vez. Con pulsación larga se elige la carpeta de destino.
+- Copiar, comprimir y extraer enseñan su avance en ese icono: porcentaje, velocidad y cancelar.
+- Tirar de la lista hacia abajo la actualiza.
+- Vistas detallada, lista e iconos con miniaturas (imágenes, vídeos, audio, PDF y APK del dispositivo). Cada carpeta recuerda la suya.
+- Ordena por nombre, fecha, tamaño o tipo y agrupa por día: hoy, ayer, la semana pasada, el mes pasado…
+- Filtra al escribir y, con Intro, busca en las subcarpetas. Entiende los mismos datos que DOCFiles: `:hoy`, `:7d`, `:2026-11`, `:foto`, `>10mb`, `<500kb`, `informes/`. Se combinan con el nombre: `acta :doc :2026`.
 - Busca en la red equipos con SMB o FTP. En FTP usa la conexión cifrada si el servidor la ofrece y, si no, avisa.
 - Copia y mueve entre el móvil, sus tarjetas, OneDrive y los servidores. Al mover, el original solo se quita cuando la copia está comprobada.
 - Crea al escribir el nombre: `acta.docx`, `carpeta/` o `uno/dos/tres.md`, con las carpetas que falten. Word, Excel, PowerPoint, HTML y JSON salen listos para abrirse.

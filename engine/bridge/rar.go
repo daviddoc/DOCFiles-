@@ -26,6 +26,32 @@ func RarProgress() int64 { return rarBytes.Load() }
 // CancelRar detiene la extracción en curso.
 func CancelRar() { rarCancel.Store(true) }
 
+// RarSize devuelve lo que ocupará un RAR al extraerlo, o 0 si no se puede saber. Solo sirve para el porcentaje.
+func RarSize(path, password string) (total int64) {
+	defer func() {
+		if p := recover(); p != nil {
+			total = 0
+		}
+	}()
+	// La cuenta anterior no es de este.
+	rarBytes.Store(0)
+	var opts []rardecode.Option
+	if password != "" {
+		opts = append(opts, rardecode.Password(password))
+	}
+	files, err := rardecode.List(path, opts...)
+	if err != nil {
+		return 0
+	}
+	for _, f := range files {
+		if f.UnKnownSize || f.UnPackedSize < 0 {
+			return 0
+		}
+		total += f.UnPackedSize
+	}
+	return total
+}
+
 // ExtractRar saca un RAR (también de la versión 5 y en varias partes) en una carpeta vacía.
 func ExtractRar(path, password, dest string) (err error) {
 	// Hay archivos dañados a propósito que hacen caer la biblioteca. Sin esto se cerraría la app.
