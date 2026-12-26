@@ -55,6 +55,11 @@ jobs:
           gomobile bind -trimpath -ldflags "-s -w" -target=android/amd64 -androidapi 29 \
             -javapkg=es.doc.docfilesplus.engine -o ../app/libs/engine.aar ./bridge
           cd ..
+          # Dos compilaciones seguidas, para probar la actualización, y la local para lo demás.
+          for n in 5 6; do
+            COMPILACION=$n ACTUALIZAR_DESDE=http://10.0.2.2:8099/ gradle --no-daemon :app:assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk app-$n.apk
+          done
           gradle --no-daemon :app:assembleRelease :oficina:assembleDebug
 
       - name: Permitir KVM

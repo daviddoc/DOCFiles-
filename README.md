@@ -61,12 +61,23 @@ Desinstalar la app o borrar sus datos sí elimina lo que no se haya subido.
 
 En GitHub: **Actions → Compilar APK → Run workflow**. No se compila al subir cambios.
 
-Cada compilación correcta reemplaza a la anterior en la publicación [`ultima`](../../releases/tag/ultima). El APK es para ARM64 y Android 10 o posterior, y se instala encima de la versión anterior porque la firma es siempre la misma.
+Cada compilación correcta reemplaza a la anterior en la publicación [`ultima`](../../releases/tag/ultima), con `scripts/publicar.sh`: sube `DOCFilesPlus.apk` y, después, `DOCFilesPlus-android.json`, que dice su número de compilación, tamaño y SHA-256. No se acumulan versiones. El repositorio tiene que ser público para que la app pueda leerlo. El APK es para ARM64 y Android 10 o posterior, y se instala encima de la versión anterior porque la firma es siempre la misma.
 
 La clave de firma está en el repositorio, así que la firma no demuestra quién hizo un APK. Descárgalo solo desde esta página.
 
+## Actualizar
+
+- **Versión instalada:** en Ajustes, junto a «Buscar actualizaciones»: `1.2 · compilación 13 · 5615d2a`. Una «compilación local» no se actualiza nunca.
+- **Aviso:** al abrir la app, como mucho cada 5 minutos, se lee el `.json`. Si hay una compilación mayor, sale una franja sobre la lista. La X la oculta hasta la siguiente. Si no hay red, no se dice nada.
+- **Descargar:** baja el APK, comprueba tamaño y SHA-256 y abre el instalador de Android, que pide confirmarlo. La primera vez hay que permitir que DOCFiles+ instale apps y volver a pulsar «Descargar».
+- Con una copia en marcha, el instalador espera a que acabe. Si hay cambios sin subir, avisa antes; no se pierden.
+- También se puede descargar en el navegador, desde «Buscar actualizaciones».
+
+La huella viene de la misma página que el APK: detecta descargas dañadas, no a quien pudiera cambiar la publicación.
+
 ## Privacidad
 
+- Al abrirse consulta en GitHub si hay una compilación nueva. No envía ningún dato tuyo.
 - Los permisos de archivos y de ver las aplicaciones instaladas se usan solo dentro de la app.
 - La sesión y las contraseñas de los servidores se guardan solo en el dispositivo, cifradas, y quedan fuera de las copias de seguridad.
 - La app habla directamente con cada servicio. No tiene servidores propios ni estadísticas.

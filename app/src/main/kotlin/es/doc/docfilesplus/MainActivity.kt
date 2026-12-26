@@ -65,6 +65,7 @@ class MainActivity : Activity() {
     private var dragging = false
     private lateinit var bar: LinearLayout
     private lateinit var filterBar: LinearLayout
+    private lateinit var updateBar: LinearLayout
     private lateinit var facts: HorizontalScrollView
     private lateinit var pages: SwipeLayout
     private lateinit var filterText: EditText
@@ -120,6 +121,8 @@ class MainActivity : Activity() {
         Session.onChange = ::render
         Browser.onChange = ::render
         Browser.onProgress = ::renderClips
+        Update.onChange = ::renderUpdate
+        Update.check(this)
         Work.listeners.add(workChanged)
         readWork()
         Disks.refresh(this)
@@ -134,6 +137,7 @@ class MainActivity : Activity() {
         Session.onChange = null
         Browser.onChange = null
         Browser.onProgress = null
+        Update.onChange = null
         Work.listeners.remove(workChanged)
         super.onStop()
     }
@@ -275,6 +279,7 @@ class MainActivity : Activity() {
             addView(filterText, LinearLayout.LayoutParams(0, Ui.MATCH, 1f))
             addView(Ui.button(context, R.drawable.ic_enter, "Buscar en las subcarpetas") { search() }, square)
         }
+        updateBar = row(48).apply { visibility = View.GONE; setBackgroundColor(Ui.SELECTED); setPadding(dp(16), dp(2), 0, dp(2)) }
         facts = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             setBackgroundColor(Ui.SURFACE)
@@ -285,6 +290,7 @@ class MainActivity : Activity() {
             setBackgroundColor(Ui.BACKGROUND)
             for (v in listOf(top, topTabs)) addView(v, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
             addView(progress, LinearLayout.LayoutParams(Ui.MATCH, dp(3)))
+            addView(updateBar, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
             addView(pages, LinearLayout.LayoutParams(Ui.MATCH, 0, 1f))
             for (v in listOf(bottomTabs, bar, facts, filterBar)) addView(v, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
         }
@@ -324,6 +330,7 @@ class MainActivity : Activity() {
         renderClips()
         renderBar(connected, s)
         renderSnack()
+        renderUpdate()
         // Las copias se cancelan desde su propio panel.
         cancelButton.visibility = if (Browser.canCancel && Browser.moving.isEmpty()) View.VISIBLE else View.GONE
         if (sidebar != null) fillSidebar()
@@ -844,6 +851,48 @@ class MainActivity : Activity() {
         })
         // Al escribir se ofrecen otros, y los primeros son los que más encajan.
         if ((before as? List<*>)?.size != offered.size) facts.scrollTo(0, 0)
+    }
+
+    /** Una franja sobre la lista cuando hay una compilación nueva. */
+    private fun renderUpdate() {
+        if (isDestroyed) return
+        val state = Update.state
+        val next = Update.found
+        updateBar.visibility = if (next == null) View.GONE else View.VISIBLE
+        if (next == null) return
+        // Android cierra la app para actualizarla: no se abre el instalador con algo a medio copiar.
+        val busy = Browser.busy != null
+        val ready = state == Update.State.READY
+        val text = when {
+            Update.note.isNotEmpty() -> Update.note
+            ready && busy -> "Compilación ${next.build} descargada. Se instalará al acabar lo que está en marcha"
+            ready -> "Compilación ${next.build} descargada"
+            else -> "Compilación ${next.build} disponible"
+        }
+        val action = if (state == Update.State.FOUND) "Descargar" else if (ready && !busy) "Instalar" else null
+        if (redraw(updateBar, listOf(state, action, next.build))) {
+            updateBar.removeAllViews()
+            updateBar.addView(Ui.text(this, text, 14.5f).apply { maxLines = 3 }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { marginEnd = dp(8) })
+            if (action != null) updateBar.addView(Ui.chip(this, action, 0, Ui.ACCENT) {
+                if (Update.state == Update.State.READY) installUpdate() else Update.download(this)
+            }, LinearLayout.LayoutParams(Ui.WRAP, dp(38)))
+            val stop = state == Update.State.LOADING
+            updateBar.addView(Ui.button(this, R.drawable.ic_close, if (stop) "Cancelar la descarga" else "Ocultar hasta la siguiente compilación") { Update.hide(this) }, LinearLayout.LayoutParams(dp(48), dp(44)))
+        }
+        (updateBar.getChildAt(0) as TextView).write(text)
+        if (Update.opens && ready && !busy && isResumedNow) installUpdate()
+    }
+
+    private fun installUpdate() {
+        val waiting = unsent.size
+        if (waiting == 0) return Update.install(this)
+        Update.waitForAnswer()
+        AlertDialog.Builder(this)
+            .setTitle("Hay cambios sin subir")
+            .setMessage("${if (waiting == 1) "Un archivo tiene" else "$waiting archivos tienen"} cambios que aún no se han subido. Al actualizar no se pierden, pero no se subirán hasta que vuelvas a abrir la app.")
+            .setPositiveButton("Actualizar ya") { _, _ -> Update.install(this) }
+            .setNegativeButton("Esperar", null)
+            .show()
     }
 
     private fun renderSnack() {

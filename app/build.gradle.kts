@@ -11,10 +11,15 @@ android {
         applicationId = "es.doc.docfilesplus"
         minSdk = 29
         targetSdk = 34
-        // Sube en cada compilación para que Android la acepte como actualización.
-        val build = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-        versionCode = build
-        versionName = "1.2.$build"
+        // Solo la da el flujo que publica. Sube en cada compilación para que Android la acepte como actualización.
+        // Las demás, también las del emulador, son locales y no se actualizan.
+        val base = "1.2"
+        val build = System.getenv("COMPILACION")?.toIntOrNull()
+        versionCode = build ?: 1
+        versionName = if (build == null) "$base · compilación local"
+        else "$base · compilación $build · ${System.getenv("GITHUB_SHA").orEmpty().take(7)}"
+        // Dónde se publica. Las pruebas ponen su propio servidor.
+        resValue("string", "update_base", System.getenv("ACTUALIZAR_DESDE") ?: "https://github.com/daviddoc/DOCFiles-/releases/download/ultima/")
         ndk { abiFilters += System.getenv("ABI") ?: "arm64-v8a" }
     }
     signingConfigs {
@@ -32,6 +37,8 @@ android {
             signingConfig = signingConfigs.getByName("release")
         }
     }
+    // El servidor de las pruebas no va cifrado. En lo publicado, Android solo admite conexiones cifradas.
+    if (System.getenv("ACTUALIZAR_DESDE") != null) sourceSets["release"].manifest.srcFile("../tests/emulador/sin-cifrar.xml")
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

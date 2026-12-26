@@ -1,5 +1,5 @@
 """Recorre la app en un emulador, comprueba los archivos por fuera y guarda capturas."""
-import base64, io, os, re, subprocess, sys, time
+import base64, hashlib, http.server, io, json, os, re, subprocess, sys, threading, time
 import xml.etree.ElementTree as ET
 
 from PIL import Image
@@ -1082,6 +1082,169 @@ def _():
     shot("apaisado")
     sh("settings put system user_rotation 0")
     time.sleep(2)
+
+
+class Release(http.server.BaseHTTPRequestHandler):
+    """Hace de GitHub: sirve el .json y el APK, que puede llegar mal o despacio."""
+    build, bad, slow, asked = 6, "", 0, 0
+
+    def do_GET(self):
+        data = open("app-6.apk", "rb").read()
+        if self.path.endswith(".json"):
+            Release.asked += 1
+            data = json.dumps({"plataforma": "android", "version": "1.2", "compilacion": Release.build, "commit": "abcdef1",
+                               "fecha": "", "archivo": "DOCFilesPlus.apk", "tamano": len(data),
+                               "sha256": hashlib.sha256(data).hexdigest()}).encode()
+        elif Release.bad == "tamaño":
+            data = data[:-1000]
+        elif Release.bad == "huella":
+            data = data[:5000] + bytes([data[5000] ^ 1]) + data[5001:]
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        try:
+            for i in range(0, len(data), 1 << 20):
+                self.wfile.write(data[i:i + (1 << 20)])
+                time.sleep(Release.slow)
+        except OSError:
+            pass
+
+    def log_message(self, *a):
+        pass
+
+
+@step("actualizar")
+def _():
+    """La app instalada es la compilación 5 y se le ofrece la 6. Necesita los pasos smb-conectar y smb-editar."""
+    version = lambda: re.search(r"versionName=(.*)", sh(f"dumpsys package {APP}"))[1]
+    front = lambda: next((l for l in sh("dumpsys activity activities").splitlines() if "ResumedActivity" in l), "")
+    installer = lambda: "packageinstaller" in front().lower()
+    downloaded = lambda: sh(f"find /sdcard/Android/data/{APP} /data/data/{APP}/cache/compartir -name '*.apk'")
+
+    def search():
+        tap("Más opciones")
+        tap("Ajustes")
+        tap("Buscar actualizaciones")
+
+    home()
+    ok("una compilación local no avisa", find("Descargar", wait=4) is None)
+    search()
+    ok("una compilación local lo dice", find("Es una compilación local", part=True))
+    print(adb("install", "-r", "app-5.apk"))
+    ok("instalada la 5", version().startswith("1.2 · compilación 5 · "), version())
+
+    home()
+    ok("sin red no molesta", find("Descargar", wait=6) is None)
+    search()
+    ok("a mano dice que no ha podido", find("No se ha podido comprobar", part=True, wait=20))
+    shot("sin-red")
+    tap("Aceptar")
+    ok("Ajustes enseña la versión", find("1.2 · compilación 5", part=True))
+    shot("version")
+
+    web = http.server.ThreadingHTTPServer(("0.0.0.0", 8099), Release)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    Release.build = 5
+    home()
+    ok("con la misma no avisa", find("Descargar", wait=5) is None and Release.asked > 0)
+    search()
+    ok("a mano dice que es la última", find("Ya tienes la última", part=True))
+
+    Release.build = 6
+    home()
+    ok("avisa de la nueva", find("Compilación 6 disponible"))
+    shot("aviso")
+    asked = Release.asked
+    sh("input keyevent 3")
+    sh(f"am start -n {APP}/.MainActivity")
+    time.sleep(3)
+    ok("no pregunta más de una vez cada 5 minutos", Release.asked == asked, str(Release.asked - asked))
+    tap("Ocultar hasta la siguiente compilación")
+    home()
+    ok("la X la oculta", find("Descargar", wait=5) is None)
+    search()
+    ok("a mano sale aunque esté oculta", find("Compilación 6 disponible"))
+    shot("a-mano")
+    sh(f"appops set {APP} REQUEST_INSTALL_PACKAGES default")
+    tap("Descargar")
+    time.sleep(2)
+    ok("la primera vez abre el permiso", "settings" in front().lower(), front())
+    shot("permiso")
+    tap("Allow from this source", part=True)
+    sh("input keyevent 4")
+    ok("al volver lo explica", find("vuelve a pulsar", part=True), front())
+    shot("vuelve-a-pulsar")
+
+    for bad, words in [("huella", "no es lo publicado"), ("tamaño", "no ha llegado entera")]:
+        Release.bad = bad
+        tap("Descargar")
+        ok(f"rechaza el APK con mal {bad}", find(words, part=True, wait=40) and not installer(), front())
+        shot("mal-" + bad)
+        ok(f"no se queda el APK con mal {bad}", not downloaded(), downloaded())
+    Release.bad = ""
+
+    Release.slow = 1
+    tap("Descargar")
+    ok("enseña el avance", find("Descargando", part=True, wait=15))
+    shot("avance")
+    tap("Cancelar la descarga")
+    ok("se puede cancelar", find("Descargando", part=True, wait=2) is None)
+    ok("cancelar no deja nada", until(lambda: not downloaded(), 10), downloaded())
+
+    # Con una copia en marcha, el instalador espera.
+    subprocess.run("sudo truncate -s 1500M /srv/smb/grande.bin; sudo chown prueba /srv/smb/grande.bin", shell=True, check=True)
+    Release.slow = 0
+    server("MiSMB")
+    tap("grande.bin", long=True)
+    tap("Copiar")
+    tap("Barra lateral")
+    tap("Móvil", last=True)
+    tap("Download")
+    tap("DOCFiles-pruebas")
+    tap("destino")
+    tap("Pegar", part=True, long=True)
+    time.sleep(2)
+    subprocess.run("sudo pkill -STOP smbd", shell=True)
+    time.sleep(4)
+    search()
+    tap("Descargar")
+    ok("con una copia en marcha espera", find("Se instalará al acabar", part=True, wait=40) and not installer(), front())
+    shot("espera-a-la-copia")
+    tap("Trabajos en marcha")
+    tap("Cancelar", last=True)
+    subprocess.run("sudo pkill -CONT smbd", shell=True)
+    ok("al acabar la copia abre el instalador", until(installer, 40), front())
+    shot("instalador")
+    tap("Cancel")
+    ok("si se cancela, sigue pudiéndose instalar", find("Instalar"))
+    subprocess.run("sudo rm /srv/smb/grande.bin", shell=True)
+    sh(f"rm -f {BASE}/destino/*.bin")
+
+    # Con un cambio sin subir, pregunta.
+    server("MiSMB")
+    tap("remoto.txt")
+    time.sleep(4)
+    subprocess.run("sudo systemctl stop smbd", shell=True)
+    edit("remoto.txt", "sin subir aun")
+    sh(f"am start -n {APP}/.MainActivity")
+    time.sleep(6)
+    if find("Instalar", wait=2) is None:
+        search()
+        tap("Descargar")
+    else:
+        tap("Instalar")
+    ok("avisa de los cambios sin subir", find("Hay cambios sin subir", wait=40))
+    shot("sin-subir")
+    tap("Actualizar ya")
+    ok("abre el instalador", until(installer, 20), front())
+    tap("Update")
+    ok("queda instalada la 6", until(lambda: version().startswith("1.2 · compilación 6"), 60), version())
+    subprocess.run("sudo systemctl start smbd", shell=True)
+    home()
+    ok("tras actualizar ya no avisa", find("Descargar", wait=5) is None)
+    ok("el cambio pendiente se sube después", until(lambda: host("/srv/smb/remoto.txt") == "sin subir aun", 90), str(host("/srv/smb/remoto.txt")))
+    ok("no se queda el APK", until(lambda: not downloaded(), 10), downloaded())
+
 
 left = sh(f"find {BASE} -name '.docfiles-parte*'")
 ok("no deja restos", not left, left)

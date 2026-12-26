@@ -92,6 +92,7 @@ class SettingsActivity : Activity() {
                     .show()
             }
         }
+        row("Buscar actualizaciones", Update.version(this)) { searchUpdate() }
         row("Diagnóstico") { diagnostics() }
         setContentView(ScrollView(this).apply {
             setBackgroundColor(Ui.BACKGROUND)
@@ -166,13 +167,32 @@ class SettingsActivity : Activity() {
         }
     }
 
+    private fun searchUpdate() {
+        android.widget.Toast.makeText(this, "Comprobando…", android.widget.Toast.LENGTH_SHORT).show()
+        Update.search(applicationContext) { problem ->
+            if (isDestroyed) return@search
+            if (problem != null) return@search message("Actualizaciones", problem)
+            // El avance se ve sobre la lista de archivos.
+            if (Update.state != Update.State.FOUND) return@search finish()
+            AlertDialog.Builder(this).setTitle("Compilación ${Update.found?.build} disponible")
+                .setMessage("Tienes la ${Update.version(this)}.\n\nSe instala encima, sin perder conexiones, ajustes ni cambios sin subir.")
+                .setPositiveButton("Descargar") { _, _ ->
+                    Update.download(this)
+                    finish()
+                }
+                .setNeutralButton("En el navegador") { _, _ -> Update.openInBrowser(this) }
+                .setNegativeButton("Ahora no", null)
+                .show()
+        }
+    }
+
     private fun diagnostics() {
         val app = applicationContext
         thread {
             val rclone = runCatching { Engine.call("core/version").optString("version") }.getOrDefault("no iniciado")
             val memory = Debug.MemoryInfo().also { Debug.getMemoryInfo(it) }
             val text = """
-                DOCFiles+ ${app.packageManager.getPackageInfo(app.packageName, 0).versionName}
+                DOCFiles+ ${Update.version(app)}
                 Rclone $rclone
                 APK: ${File(app.applicationInfo.sourceDir).length() / 1_048_576} MB
                 Memoria en uso: ${memory.totalPss / 1024} MB

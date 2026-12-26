@@ -61,6 +61,8 @@ jobs:
             -o ../app/libs/engine.aar ./bridge
 
       - name: Compilar la app
+        env:
+          COMPILACION: ${{ github.run_number }}
         run: gradle --no-daemon :app:assembleRelease
 
       - name: Preparar el APK
@@ -77,13 +79,9 @@ jobs:
           retention-days: 14
 
       # Publicación continua: solo queda la última compilación correcta.
-      - name: Publicar
+      - name: Publicar en la release «ultima»
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete ultima --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
-          gh release create ultima dist/DOCFilesPlus.apk \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "DOCFiles+ 1.2.$GITHUB_RUN_NUMBER" \
-            --notes "APK para Android 10 o posterior (ARM64). Compilación $GITHUB_RUN_NUMBER, $GITHUB_SHA."
+          VERSION=$(grep -m1 'val base' app/build.gradle.kts | cut -d'"' -f2)
+          scripts/publicar.sh dist/DOCFilesPlus.apk "$VERSION"
