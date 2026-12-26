@@ -282,44 +282,71 @@ def _():
         sh(f"rm -r {BASE}/fotos {BASE}/{name}")
 
 
+def patched(source, target):
+    """DOCPDF con dos arreglos solo para la prueba: pide el complemento como lo ofrece Capacitor y se deja leer el archivo recibido."""
+    import zipfile
+    with zipfile.ZipFile(source) as a, zipfile.ZipFile("/tmp/sin-firmar.apk", "w") as b:
+        for info in a.infolist():
+            data = a.read(info)
+            if info.filename.startswith("META-INF/") and info.filename.endswith((".SF", ".RSA", ".MF")):
+                continue
+            if info.filename == "assets/public/index.html":
+                page = data.decode()
+                assert page.count('C.registerPlugin ? C.registerPlugin("OpenWith") : null') == 1 and page.count("connect-src https") == 1
+                page = page.replace('C.registerPlugin ? C.registerPlugin("OpenWith") : null', "C.Plugins && C.Plugins.OpenWith")
+                data = page.replace("connect-src https", "connect-src 'self' https").encode()
+            b.writestr(info, data, info.compress_type)
+    tools = sorted(__import__("glob").glob(os.environ["ANDROID_HOME"] + "/build-tools/*"))[-1]
+    subprocess.run([tools + "/zipalign", "-f", "-p", "4", "/tmp/sin-firmar.apk", target], check=True)
+    key = "/tmp/prueba.jks"
+    subprocess.run(["keytool", "-genkeypair", "-keystore", key, "-storepass", "prueba1", "-keypass", "prueba1", "-alias", "a", "-dname", "CN=a", "-keyalg", "RSA"], check=True, capture_output=True)
+    subprocess.run([tools + "/apksigner", "sign", "--ks", key, "--ks-pass", "pass:prueba1", target], check=True)
+
+
 @step("docpdf")
 def _():
     subprocess.run("curl -sSL -o /tmp/docpdf.apk https://github.com/daviddoc/DOCA_PDF_Editor/releases/download/latest/DOCPDF.apk", shell=True, check=True)
-    print(adb("install", "-r", "/tmp/docpdf.apk"))
-    for i in range(1, 5):
+    for i in range(1, 4):
         Image.new("RGB", (600, 800), "#dbeafe").save(f"/tmp/informe{i}.pdf")
         adb("push", f"/tmp/informe{i}.pdf", f"{BASE}/informe{i}.pdf")
+        sh(f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{BASE}/informe{i}.pdf")
+    sh("content call --uri content://media --method scan_volume --arg external_primary")
 
     def result(what, name):
-        time.sleep(12)
+        time.sleep(14)
         shot("docpdf-" + what)
         seen = [x["text"] or x["content-desc"] for x in nodes()]
-        ok(f"DOCPDF abre el archivo ({what})", any(name in s for s in seen), str([s for s in seen if s])[:600])
-        print(adb("logcat", "-d", "-t", "400", "-s", "Capacitor:*", "Capacitor/Console:*", "chromium:*", "ActivityTaskManager:I", "UriGrantsManagerService:*", "DatabaseUtils:*")[-6000:])
+        ok(f"DOCPDF abre el archivo ({what})", not any("Choose a PDF" == s for s in seen) and any(name in s for s in seen), str([s for s in seen if s])[:300])
+        log = adb("logcat", "-d", "-t", "3000")
+        print("\n".join(l[:300] for l in log.splitlines() if re.search(r"Capacitor|chromium|UriGrants|act=android.intent.action.VIEW", l))[-5000:])
+        sh("logcat -c")
 
-    sh("am force-stop es.doc.docpdf")
-    pruebas()
-    tap("informe1.pdf", long=True)
-    tap("Más opciones")
-    tap("Abrir con…")
-    time.sleep(2)
-    shot("docpdf-elegir")
-    if find("DOCPDF", wait=4):
-        tap("DOCPDF")
-    if find("Just once", wait=3):
-        tap("Just once")
-    result("cerrado", "informe1")
-    pruebas()
-    tap("informe2.pdf")
-    result("ya abierto", "informe2")
-    sh("am force-stop es.doc.docpdf")
-    pruebas()
-    tap("informe3.pdf")
-    result("recordado y cerrado", "informe3")
-    # La misma dirección, tal como la dan otros gestores.
-    sh("am force-stop es.doc.docpdf")
-    sh(f"am start -a android.intent.action.VIEW -t application/pdf -d file://{BASE}/informe4.pdf -n es.doc.docpdf/.MainActivity")
-    result("con file", "informe4")
+    for version in ["publicado", "corregido"]:
+        apk = "/tmp/docpdf.apk"
+        if version == "corregido":
+            adb("uninstall", "es.doc.docpdf")
+            patched(apk, "/tmp/docpdf2.apk")
+            apk = "/tmp/docpdf2.apk"
+        print(adb("install", "-r", apk))
+        # Control: el mismo archivo, entregado por Android y no por DOCFiles+.
+        found = re.search(r"_id=(\d+)", sh("content query --uri content://media/external/file --projection _id:_display_name --where \"_display_name='informe1.pdf'\""))
+        print(found)
+        if found:
+            print(sh(f"am start -a android.intent.action.VIEW -t application/pdf -d content://media/external/file/{found[1]} --grant-read-uri-permission -n es.doc.docpdf/.MainActivity"))
+            result(version + ", desde Android", "informe1")
+        sh("am force-stop es.doc.docpdf")
+        pruebas()
+        if version == "publicado":
+            tap("informe2.pdf")
+            tap("DOCPDF")
+            if find("Just once", wait=3):
+                tap("Just once")
+        else:
+            tap("informe2.pdf")
+        result(version + ", desde DOCFiles+", "informe2")
+        pruebas()
+        tap("informe3.pdf")
+        result(version + ", ya abierto", "informe3")
 
 
 @step("ruta-deslizable")
