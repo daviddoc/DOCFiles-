@@ -1122,6 +1122,9 @@ def _():
     downloaded = lambda: sh(f"find /sdcard/Android/data/{APP} /data/data/{APP}/cache/compartir -name '*.apk'")
 
     def search():
+        if find("Más opciones", wait=2) is None:
+            tap("Barra lateral")
+            tap("Móvil", last=True)
         tap("Más opciones")
         tap("Ajustes")
         tap("Buscar actualizaciones")
