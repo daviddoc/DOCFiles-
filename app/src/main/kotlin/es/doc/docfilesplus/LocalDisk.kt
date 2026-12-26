@@ -32,7 +32,21 @@ class Watch {
         onCancel()
     }
 
-    fun check() { if (cancelled) throw Cancelled() }
+    /** Pide parar. Lo que va por la red no se corta a medias: se para al acabar el archivo en curso. */
+    @Volatile var paused = false
+
+    /** Está parado de verdad. */
+    @Volatile var waiting = false
+        private set
+
+    fun check() {
+        while (paused && !cancelled) {
+            waiting = true
+            Thread.sleep(100)
+        }
+        waiting = false
+        if (cancelled) throw Cancelled()
+    }
     fun step(count: Long) {
         check()
         bytes += count

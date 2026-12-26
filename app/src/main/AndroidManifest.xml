@@ -64,6 +64,13 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".PreviewActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:label="Vista previa"
+            android:theme="@style/BrowserTheme" />
+
+        <activity
             android:name=".TrashActivity"
             android:exported="false"
             android:label="Papelera del dispositivo" />

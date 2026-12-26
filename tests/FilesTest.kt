@@ -93,6 +93,57 @@ fun filesTests() {
         check(Days.split(list, true, java.time.LocalDate.parse(jueves), u).map { it.first to it.second.size } == listOf("Carpetas" to 1, "Hoy" to 2, "Ayer" to 1))
         check(Days.split(list, false, java.time.LocalDate.parse(jueves), u).first().first == "Este mes" && Days.title(null, java.time.LocalDate.parse(jueves)) == "Sin fecha")
     }
+    test("vista previa de Word, Excel y PowerPoint") { _ ->
+        fun h(n: String) = OfficeView.html(File("tests/muestras/$n"))
+        fun has(html: String, vararg parts: String) { for (p in parts) check(p in html) { "$p\n\n${html.replace(Regex("base64,[^\"]*"), "…").take(3000)}" } }
+        has(h("acta.docx"), "Acta &lt;uno&gt;</h1>", "<b>negrita</b>", "<i> y cursiva</i>", "•&nbsp; punto a", "1.&nbsp; paso x", "2.&nbsp; paso y", "A1", "B2", "data:image/png;base64,")
+        val x = h("horas.xlsx")
+        has(x, "<h2>Horas</h2>", "Ana &amp; Eva", "1234,5<", "24/12/2026", "25,6 %", "12,50 €", "VERDADERO", "<h2>Vacía</h2><p class=\"note\">Hoja vacía")
+        check("Oculta" !in x && "<td>Nombre</td><td></td><td>Fecha</td>" in x) { x }
+        has(h("charla.pptx"), "<h2>Portada</h2>", "Primera idea", "data:image/png", "<h2>Segunda</h2>")
+        check(OfficeView.number("44197.75", 22, null) == "01/01/2021 18:00" && OfficeView.number("3", 0, null) == "3" && OfficeView.number("0.1", 0, null) == "0,1" && OfficeView.number("1500000", 0, null) == "1500000")
+        for (n in listOf("nuevo.docx", "nuevo.xlsx", "nuevo.pptx")) { val f = File("/tmp/$n"); f.writeBytes(Create.content(n)!!); OfficeView.html(f) }
+        val bad = File("/tmp/malo.docx").apply { writeText("no es un zip") }
+        check(runCatching { OfficeView.html(bad) }.exceptionOrNull() is java.io.IOException)
+    }
+    test("vista previa de Markdown") { _ ->
+        fun m(text: String, html: String) = check(Markdown.html(text) == html) { "$text\n→ ${Markdown.html(text)}" }
+        m("# Uno\ntexto **negrita** y *cursiva*", "<h1>Uno</h1><p>texto <b>negrita</b> y <i>cursiva</i></p>")
+        m("- a\n    - b\n- [x] c", "<ul><li>a<ul><li>b</li></ul></li><li class=\"task\">☑ c</li></ul>")
+        m("3. x\n4. y", "<ol start=\"3\"><li>x</li><li>y</li></ol>")
+        m("|a|b|\n|-|:-:|\n|1|`x|y`|", "<div class=\"wide\"><table><tr><th style=\"text-align:left\">a</th><th style=\"text-align:center\">b</th></tr><tr><td style=\"text-align:left\">1</td><td style=\"text-align:center\"><code>x|y</code></td></tr></table></div>")
+        m("<script>x</script>", "<p>&lt;script&gt;x&lt;/script&gt;</p>")
+        m("```js\na < b\n```", "<pre>a &lt; b</pre>")
+        m("---\na: 1\n---\n> cita\n> dos", "<pre class=\"yaml\">a: 1</pre><blockquote><p>cita<br>dos</p></blockquote>")
+        m("---", "<hr>"); m("a_b_c 2*3*4 \\*no\\*", "<p>a_b_c 2<i>3</i>4 *no*</p>")
+        m("[[Nota|alias]] #-ESGUEV·sem· ==ya== [w](http://x)", "<p><span class=\"link\">alias</span> <span class=\"tag\">#-ESGUEV·sem·</span> <mark>ya</mark> <span class=\"link\">w</span></p>")
+        m("cuesta \\$5 y \\\\", "<p>cuesta \\$5 y \\</p>")
+    }
+    test("entrar en un comprimido y sacar solo un archivo") { d ->
+        val src = File(d, "src"); File(src, "sub/hondo").mkdirs(); File(src, "sub/hondo/a.txt").writeText("aaa"); File(src, "b.txt").writeText("bbbb")
+        for (kind in Archives.Kind.entries) for (key in listOf(null, "clave")) {
+            val zip = File(d, "$kind$key.${kind.extension}"); Archives.create(kind, src.listFiles()!!.toList(), zip, key, Watch())
+            if (key != null) for (bad in listOf(null, "mala")) check(runCatching { Archives.list(zip, bad) }.exceptionOrNull() is BadPassword) { "$kind $bad" }
+            var times = 0
+            val disk = ArchiveDisk("zip-1", RemoteItem(zip.name, "movil:${zip.name}", false, 1, ""), zip, key, File(d, "work$kind$key"), Archives.list(zip, key)) { into, w -> times++; Archives.extract(zip, into, key, w) }
+            check(disk.list("").map { it.name to it.isDir }.toSet() == setOf("sub" to true, "b.txt" to false)) { "${disk.list("")}" }
+            check(disk.list("sub/hondo").single().let { it.path == "zip-1:sub/hondo/a.txt" && it.size == 3L })
+            val out = File(d, "out$kind$key").apply { mkdirs() }
+            disk.fetch("sub/hondo/a.txt", File(out, "a.txt"), Watch()); disk.fetch("b.txt", File(out, "b.txt"), Watch())
+            check(File(out, "a.txt").readText() == "aaa" && File(out, "b.txt").readText() == "bbbb" && out.list()!!.size == 2 && times <= 1)
+            Transfer.copy(disk, "sub", true, LocalDisk("movil", "", out), "sub", Watch()); check(File(out, "sub/hondo/a.txt").readText() == "aaa")
+            check(runCatching { disk.remove("b.txt", false) }.isFailure && zip.exists())
+        }
+        val bare = File(d, "x.zip"); java.util.zip.ZipOutputStream(bare.outputStream()).use { z -> for (n in listOf("p/q/r.txt", "../fuera.txt")) { z.putNextEntry(java.util.zip.ZipEntry(n)); z.write(1); z.closeEntry() } }
+        val disk = ArchiveDisk("z", RemoteItem("x.zip", "movil:x.zip", false, 1, ""), bare, null, d, Archives.list(bare, null)) { _, _ -> }
+        check(disk.list("").map { it.name } == listOf("p") && disk.list("p").single().isDir)
+    }
+    test("pausar: se para y sigue") { _ ->
+        val w = Watch(); w.paused = true; var done = false
+        val t = kotlin.concurrent.thread { w.step(1); done = true }
+        Thread.sleep(300); check(!done && w.waiting); w.paused = false; t.join(2000); check(done && !w.waiting)
+        w.paused = true; val u = kotlin.concurrent.thread { check(runCatching { w.step(1) }.exceptionOrNull() is Cancelled) }; Thread.sleep(150); w.cancel(); u.join(2000); check(!u.isAlive)
+    }
     test("restos de una copia cortada: se quitan al volver, y solo ellos") { d ->
         val notes = File(d, "notas"); Parts.open(notes)
         val part = Parts.make(d).apply { writeText("a medias") }; val mine = File(d, "mio.txt").apply { writeText("mío") }

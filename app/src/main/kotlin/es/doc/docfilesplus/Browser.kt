@@ -39,7 +39,7 @@ object Browser {
 
     class Snack(val text: String, val undo: (() -> Unit)?)
     /** Un comprimido que pide contraseña. */
-    class Locked(val item: RemoteItem, val again: Boolean)
+    class Locked(val item: RemoteItem, val again: Boolean, val enter: Boolean = false)
     class Clash(val names: List<String>, val total: Int, val keepBoth: () -> Unit, val skip: () -> Unit, val cancel: () -> Unit)
 
     private val main = Handler(Looper.getMainLooper())
@@ -90,6 +90,34 @@ object Browser {
         jobs.mapNotNull { it.watch }.forEach { watch -> thread { watch.cancel() } }
         jobs.forEach { if (it.watch != null) it.text = "Cancelando…" }
         changed()
+    }
+
+    /** Las copias, paradas o a punto de parar. */
+    var paused = false
+        private set
+    val waiting get() = counting?.waiting == true
+
+    fun pauseMoving(on: Boolean) {
+        paused = on
+        jobs.filter { it.copies }.forEach { it.watch?.paused = on }
+        changed()
+    }
+
+    // ---------- deshacer ----------
+
+    private class Undo(val text: String, val run: () -> Unit)
+    private val undos = ArrayDeque<Undo>()
+
+    /** Lo último que se puede deshacer, aunque el aviso ya no se vea. Siempre en orden: lo más nuevo primero. */
+    val lastUndo get() = undos.lastOrNull()?.text
+    fun undoLast() { undos.removeLastOrNull()?.run?.invoke() }
+
+    /** Enseña el aviso con «Deshacer» y lo guarda para después. */
+    private fun undoable(text: String, run: () -> Unit): Snack {
+        val undo = Undo(text, run)
+        undos.addLast(undo)
+        if (undos.size > MAX_UNDO) undos.removeFirst()
+        return Snack(text) { if (undos.remove(undo)) run() }
     }
 
     /** Corta las copias, sin tocar lo que se esté abriendo o comprimiendo. */
@@ -221,13 +249,16 @@ object Browser {
         tab.path = to
         if (selection?.origin != to) selection = null
         closeFilter()
-        Prefs.visited(to)
+        if (!Disks.isArchive(to)) Prefs.visited(to)
         keepTabs()
         reload(force = false)
         changed()
     }
 
-    fun up() { if (!Paths.isRoot(path)) go(Paths.parent(path)) }
+    fun up() {
+        val archive = Disks.archives[Paths.place(path)]
+        if (!Paths.isRoot(path)) go(Paths.parent(path)) else if (archive != null) go(Paths.parent(archive.origin.path))
+    }
 
     /** Tecla Atrás. Devuelve false si no queda nada que deshacer y la app puede cerrarse. */
     fun back(): Boolean {
@@ -266,7 +297,7 @@ object Browser {
         show(current)
     }
 
-    private fun keepTabs() = Prefs.setTabs(tabs.map { it.path })
+    private fun keepTabs() = Prefs.setTabs(tabs.map { Disks.outside(it.path) })
 
     // ---------- filtro y búsqueda ----------
 
@@ -411,6 +442,7 @@ object Browser {
         label: String, context: Context?, on: java.util.concurrent.Executor, block: (Watch) -> T, done: (T) -> Unit,
     ) {
         val watch = Watch()
+        if (on === mover) watch.paused = paused
         val job = Job(label, watch.takeIf { context != null }, on === mover)
         jobs += job
         if (context != null) {
@@ -475,6 +507,10 @@ object Browser {
 
     /** Pega [which] en [to]. Nunca sobrescribe. Lo que no se llegue a copiar vuelve al icono. */
     fun paste(context: Context, to: String, which: List<Clip> = clips.toList()) {
+        if (Disks.isArchive(to)) {
+            snack = Snack("Dentro de un comprimido no se puede pegar", null)
+            return changed()
+        }
         val inside = which.filter { it.item.isDir && Paths.inside(to, it.item.path) }
         if (inside.isNotEmpty()) {
             alert = "Destino no válido" to "«${inside[0].item.name}» no se puede pegar dentro de sí misma."
@@ -542,6 +578,7 @@ object Browser {
                 row.from = counted(watch)
                 counting = watch
                 if (watch.cancelled) back += clip else runCatching {
+                    watch.check()
                     val names = taken.getOrThrow()
                     val target = Paths.join(to, Paths.free(item.name, item.isDir) { it.lowercase() in names })
                     if (clip.move) moveOne(app, item.path, item.isDir, target, watch) else copyOne(app, item.path, item.isDir, target, watch)
@@ -570,11 +607,14 @@ object Browser {
             refresh(list.map { Paths.parent(it.item.path) } + to)
             if (done.isNotEmpty()) {
                 val word = if (done.all { it.first.move }) "Movido" else if (done.none { it.first.move }) "Copiado" else "Pegado"
-                snack = Snack("$word en ${Disks.label(to)}: ${count(done.size)}") {
+                val text = "$word en ${Disks.label(to)}: ${count(done.size)}"
+                val back = {
                     val (moved, copied) = done.partition { it.first.move }
                     if (moved.isNotEmpty()) undo(app, moved.map { it.second }, true)
                     if (copied.isNotEmpty()) undo(app, copied.map { it.second }, false)
                 }
+                // Sin papelera, deshacer una copia la borra para siempre: solo se ofrece en el momento.
+                snack = if (Disks.hasTrash(to) || done.all { it.first.move }) undoable(text, back) else Snack(text, back)
             }
             if (back.isNotEmpty() && problems.isEmpty() && done.isEmpty()) snack = Snack("Cancelado. Lo que falta sigue en el icono de pegar", null)
             report(problems)
@@ -586,6 +626,7 @@ object Browser {
         val first = moving.isEmpty()
         moving += rows
         if (first) {
+            paused = false
             finished = 0
             speed = 0
             measure()
@@ -689,7 +730,7 @@ object Browser {
         }) {
             followed(item.path, target)
             refresh(listOf(folder))
-            snack = Snack("Ahora se llama «$name»") { undo(app, listOf(Done(item, target)), true) }
+            snack = undoable("Ahora se llama «$name»") { undo(app, listOf(Done(item, target)), true) }
         }
     }
 
@@ -712,7 +753,7 @@ object Browser {
         watched("Cambiando ${changes.size} nombres", context, { runSteps(app, steps, it) }) {
             changes.forEach { followed(it.item.path, Paths.join(Paths.parent(it.item.path), it.name)) }
             refresh(changes.map { Paths.parent(it.item.path) })
-            snack = Snack("Nombres cambiados: ${changes.size}") {
+            snack = undoable("Nombres cambiados: ${changes.size}") {
                 watched("Deshaciendo", app, { runSteps(app, steps.asReversed().map { (i, from, to) -> Triple(i, to, from) }, it) }) {
                     changes.forEach { followed(Paths.join(Paths.parent(it.item.path), it.name), it.item.path) }
                     refresh(changes.map { Paths.parent(it.item.path) })
@@ -758,9 +799,30 @@ object Browser {
                 val whole = first != place + made.target || made.isDir
                 { undo(app, listOf(Done(RemoteItem(Paths.name(first), first, whole, 0, ""), first)), false) }
             }
-            snack = Snack("Creado «${Paths.name(made.target)}»", undo)
+            val text = "Creado «${Paths.name(made.target)}»"
+            snack = if (undo == null) Snack(text, null) else undoable(text, undo)
             if (!made.isDir) ready(place + made.target)
         }
+    }
+
+    /** Crea un archivo con lo que escriba [write], por ejemplo lo que hay en el portapapeles. */
+    fun createFrom(context: Context, name: String, write: (File) -> Unit) {
+        val app = context.applicationContext
+        val folder = path
+        finishDeletion(app)
+        work("Creando…", {
+            val temp = File(app.cacheDir, "temporal-${UUID.randomUUID()}").apply { mkdirs() }
+            try {
+                val taken = Disks.names(folder)
+                val file = File(temp, Paths.free(name, false) { it.lowercase() in taken })
+                write(file)
+                val target = Paths.join(folder, file.name)
+                Transfer.store(file, Disks.of(folder), Paths.raw(target), Watch())
+                target
+            } finally {
+                temp.deleteRecursively()
+            }
+        }) { made(app, folder, it, false, "Creado") }
     }
 
     // ---------- comprimidos ----------
@@ -807,6 +869,75 @@ object Browser {
                 temp.deleteRecursively()
             }
         }) { target -> made(app, folder, target, false, "Creado") }
+    }
+
+    /** Entra en un comprimido como si fuera una carpeta. */
+    fun enter(context: Context, item: RemoteItem, password: String? = null) {
+        Disks.archives.values.firstOrNull { it.origin == item }?.let { return go("${it.id}:") }
+        val app = context.applicationContext
+        selection = null
+        watched("Abriendo «${item.name}»", context, { watch ->
+            val id = Disks.ARCHIVE + UUID.randomUUID().toString().take(8)
+            val work = File(app.cacheDir, "temporal-$id")
+            try {
+                val disk = Disks.of(item.path)
+                val archive = disk.file(Paths.raw(item.path)) ?: File(work, item.name).also {
+                    work.mkdirs()
+                    clean(app, item.path)
+                    disk.fetch(Paths.raw(item.path), it, watch)
+                }
+                val rar = Archives.isRar(archive)
+                val entries = if (rar) Engine.listRar(archive, password) else Archives.list(archive, password)
+                ArchiveDisk(id, item, archive, password, work, entries) { into, w ->
+                    if ((if (rar) Engine.rarSize(archive, password) else Archives.size(archive, password)) > app.cacheDir.usableSpace - SPARE) throw Archives.SpaceException()
+                    if (rar) Engine.extractRar(archive, into, password, w) else Archives.extract(archive, into, password, w)
+                }
+            } catch (e: BadPassword) {
+                work.deleteRecursively()
+                null
+            } catch (e: Throwable) {
+                work.deleteRecursively()
+                throw e
+            }
+        }) { made ->
+            if (made == null) {
+                locked = Locked(item, password != null, enter = true)
+            } else {
+                forgetArchives(app)
+                Disks.archives[made.id] = made
+                go("${made.id}:")
+            }
+        }
+    }
+
+    /** Suelta los comprimidos a los que ya no lleva nada, con lo que se hubiera sacado de ellos. */
+    private fun forgetArchives(context: Context) {
+        val used = tabs.flatMap { it.back + it.path } + clips.map { it.item.path } + moving.mapNotNull { it.clip?.item?.path }
+        val kept = HashSet<String>()
+        fun keep(path: String) {
+            val archive = Disks.archives[Paths.place(path)] ?: return
+            if (kept.add(archive.id)) keep(archive.origin.path)
+        }
+        used.forEach(::keep)
+        for (id in Disks.archives.keys.filter { it !in kept }) {
+            Disks.archives.remove(id)
+            lists.keys.filter { Paths.place(it) == id }.forEach(lists::remove)
+            thread { File(context.cacheDir, "temporal-$id").deleteRecursively() }
+        }
+    }
+
+    /** Saca lo seleccionado a la carpeta donde está el comprimido. */
+    fun takeOut(context: Context) {
+        val items = selection?.items?.values?.toList() ?: return
+        selection = null
+        paste(context, Disks.outside(path), items.map { Clip(it, false) })
+    }
+
+    fun takeOutAll(context: Context) {
+        val archive = Disks.archives[Paths.place(path)] ?: return
+        if (!Disks.isArchive(archive.origin.path)) return extract(context, archive.origin, archive.password)
+        val all = runCatching { archive.list("") }.getOrDefault(emptyList())
+        paste(context, Disks.outside(path), all.map { Clip(it, false) })
     }
 
     /** Extrae en la carpeta donde está. Si dentro hay más de un elemento, los pone en una carpeta. */
@@ -862,7 +993,8 @@ object Browser {
     private fun made(context: Context, folder: String, target: String, isDir: Boolean, verb: String) {
         refresh(listOf(folder))
         val item = RemoteItem(Paths.name(target), target, isDir, 0, "")
-        snack = Snack("$verb «${item.name}»") { undo(context, listOf(Done(item, target)), false) }
+        val back = { undo(context, listOf(Done(item, target)), false) }
+        snack = if (Disks.hasTrash(target)) undoable("$verb «${item.name}»", back) else Snack("$verb «${item.name}»", back)
     }
 
     /** Quita de la vista y espera unos segundos antes de borrar de verdad. */
@@ -923,6 +1055,16 @@ object Browser {
         watched("Abriendo «${Paths.name(target)}»", context, { Work.open(app, target) }, ready)
     }
 
+    /** Saca un archivo de un comprimido para abrirlo con otra app. */
+    fun lend(context: Context, item: RemoteItem, ready: (File) -> Unit) {
+        val file = File(context.applicationContext.cacheDir, "${WorkProvider.SHARE}/${UUID.randomUUID()}/0/${item.name}")
+        watched("Abriendo «${item.name}»", context, { watch ->
+            file.parentFile!!.mkdirs()
+            Disks.of(item.path).fetch(Paths.raw(item.path), file, watch)
+            file
+        }, ready)
+    }
+
     /** Prepara los archivos seleccionados para el menú Compartir. */
     fun share(context: Context, ready: (List<Pair<String, android.net.Uri>>) -> Unit) {
         val items = selection?.items?.values?.toList() ?: return
@@ -931,13 +1073,13 @@ object Browser {
         fun result(files: Map<String, File>) = items.map { item ->
             item.name to (files[item.path]?.let(WorkProvider::share) ?: WorkProvider.disk(item.path))
         }
-        if (items.none { Disks.isRemote(it.path) }) return ready(result(emptyMap()))
+        if (items.none { Disks.isAway(it.path) }) return ready(result(emptyMap()))
         watched("Preparando ${count(items.size)}", context, { watch ->
-            result(items.filter { Disks.isRemote(it.path) }.mapIndexed { i, item ->
+            result(items.filter { Disks.isAway(it.path) }.mapIndexed { i, item ->
                 val file = File(folder, "$i/${item.name}")
                 file.parentFile!!.mkdirs()
                 // Si hay cambios sin subir, se comparte lo que la persona acaba de escribir.
-                val local = Work.unsent(app, item.path)
+                val local = if (Disks.isRemote(item.path)) Work.unsent(app, item.path) else null
                 if (local != null) Work.store(app).content(local.id).copyTo(file) else Disks.of(item.path).fetch(Paths.raw(item.path), file, watch)
                 item.path to file
             }.toMap())
@@ -1017,4 +1159,6 @@ object Browser {
     private const val FRESH_MS = 15_000L
     private const val UNDO_MS = 6_000L
     private const val MAX_RESULTS = 500
+    private const val MAX_UNDO = 50
+    private const val SPARE = 100_000_000L
 }

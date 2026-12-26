@@ -26,6 +26,56 @@ object Archives {
 
     fun canExtract(name: String) = Paths.extension(name) in setOf("zip", "7z", "rar")
 
+    class Entry(val name: String, val isDir: Boolean, val size: Long, val modified: Long)
+
+    fun isRar(file: File) = Paths.extension(file.name) == "rar"
+    fun is7z(file: File) = !isRar(file) && (Paths.extension(file.name) == "7z" || startsAs7z(file))
+
+    /** Lo que hay en un ZIP o un 7Z, sin extraerlo. Lanza [BadPassword] si falta la contraseña o es otra. */
+    fun list(archive: File, password: String?): List<Entry> {
+        if (is7z(archive)) return try {
+            val builder = SevenZFile.builder().setMaxMemoryLimitKb(192 * 1024).also { it.setFile(archive) }
+            if (password != null) builder.setPassword(password)
+            builder.get().use { seven ->
+                val entries = seven.entries.filter { !it.isAntiItem && !it.name.isNullOrEmpty() }
+                // Leer un poco del primero es la forma de saber si la contraseña vale.
+                generateSequence { seven.nextEntry }.firstOrNull { !it.isDirectory && it.hasStream() }?.let { seven.read(ByteArray(16)) }
+                entries.map { Entry(it.name, it.isDirectory, it.size, if (it.hasLastModifiedDate) it.lastModifiedTime.toMillis() else 0) }
+            }
+        } catch (e: PasswordRequiredException) {
+            throw BadPassword()
+        } catch (e: Exception) {
+            if (password != null) throw BadPassword()
+            throw IOException("El archivo está dañado o no se admite", e)
+        }
+        return open(archive, password) { zip ->
+            val headers = zip.fileHeaders
+            headers.firstOrNull { it.isEncrypted && !it.isDirectory }?.let { locked ->
+                if (password == null) throw BadPassword()
+                zip.getInputStream(locked).use { it.read() }
+            }
+            headers.filter { !isLink(it.externalFileAttributes) }.map { Entry(it.fileName, it.isDirectory, it.uncompressedSize, it.lastModifiedTimeEpoch) }
+        }
+    }
+
+    /** Saca de un ZIP solo un archivo. */
+    fun extractOne(archive: File, name: String, target: File, password: String?, watch: Watch) = open(archive, password) { zip ->
+        val header = zip.getFileHeader(name) ?: throw IOException("«$name» no está en el comprimido")
+        if (header.isEncrypted && password == null) throw BadPassword()
+        zip.getInputStream(header).use { write(it, target, watch) }
+        if (target.length() != header.uncompressedSize) throw IOException("«$name» no ha salido entero")
+    }
+
+    private fun <T> open(archive: File, password: String?, block: (net.lingala.zip4j.ZipFile) -> T): T =
+        (if (password == null) net.lingala.zip4j.ZipFile(archive) else net.lingala.zip4j.ZipFile(archive, password.toCharArray())).use {
+            try {
+                block(it)
+            } catch (e: ZipException) {
+                if (e.type == ZipException.Type.WRONG_PASSWORD) throw BadPassword()
+                throw IOException("El archivo está dañado o no se admite", e)
+            }
+        }
+
     /** Crea [target], que no debe existir. Si falla, no deja nada. */
     fun create(kind: Kind, sources: List<File>, target: File, password: String?, watch: Watch) {
         val files = sources.flatMap { source ->
@@ -195,12 +245,14 @@ object Archives {
     }
 
     /** Sitio de un elemento dentro de [into]. Nunca fuera de ella. */
-    fun inside(into: File, name: String): File {
+    fun inside(into: File, name: String) = File(into, safeName(name))
+
+    fun safeName(name: String): String {
         val parts = name.replace('\\', '/').split('/').filter { it.isNotEmpty() && it != "." }
         if (parts.isEmpty() || name.startsWith("/") || parts.any { it == ".." }) {
             throw IOException("El archivo contiene un nombre peligroso: $name")
         }
-        return File(into, parts.joinToString("/") { part -> part.map { if (it in ":*?\"<>|" || it < ' ') '_' else it }.joinToString("") })
+        return parts.joinToString("/") { part -> part.map { if (it in ":*?\"<>|" || it < ' ') '_' else it }.joinToString("") }
     }
 
     private const val MARGIN = 100_000_000L

@@ -45,6 +45,17 @@ object Engine {
 
     fun previousName(path: String): String = Bridge.previousName(path)
 
+    fun listRar(archive: File, password: String?): List<Archives.Entry> {
+        val text = try {
+            Bridge.listRar(archive.path, password.orEmpty())
+        } catch (e: Exception) {
+            if (e.message == Bridge.RarPassword) throw BadPassword()
+            throw EngineException(e.message ?: "No se ha podido leer el RAR")
+        }
+        val found = org.json.JSONArray(text)
+        return (0 until found.length()).map(found::getJSONObject).map { Archives.Entry(it.getString("Name"), it.getBoolean("Dir"), it.getLong("Size"), it.getLong("Modified")) }
+    }
+
     fun rarSize(archive: File, password: String?): Long = Bridge.rarSize(archive.path, password.orEmpty())
 
     fun call(method: String, input: JSONObject = JSONObject()): JSONObject {

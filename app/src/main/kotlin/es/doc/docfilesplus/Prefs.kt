@@ -151,7 +151,7 @@ object Prefs {
         .put("fijados", JSONObject().also { o -> pins.forEach { (k, v) -> o.put(k, JSONArray(v)) } })
         .put("editores", JSONObject(editors))
         .put("orden", sort.name).put("ascendente", ascending).put("porDias", groupDays)
-        .put("vista", view.name).put("vistas", JSONObject().also { o -> views.forEach { (k, v) -> o.put(k, v.name) } })
+        .put("vista", view.name).put("vistas", JSONObject().also { o -> views.forEach { (k, v) -> if (!Disks.isArchive(k)) o.put(k, v.name) } })
         .put("carpetasPrimero", foldersFirst).put("ocultos", showHidden).put("conexiones", showConnections)
         .put("historialEnTira", stripHistory).put("letra", textSize).put("lugarPestanas", tabsPlace.name)
 

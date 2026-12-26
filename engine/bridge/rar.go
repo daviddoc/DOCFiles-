@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +26,48 @@ func RarProgress() int64 { return rarBytes.Load() }
 
 // CancelRar detiene la extracción en curso.
 func CancelRar() { rarCancel.Store(true) }
+
+// ListRar devuelve en JSON lo que hay en un RAR, sin extraerlo.
+func ListRar(path, password string) (list string, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = errors.New("el RAR está dañado")
+		}
+	}()
+	var opts []rardecode.Option
+	if password != "" {
+		opts = append(opts, rardecode.Password(password))
+	}
+	files, err := rardecode.List(path, opts...)
+	if err != nil {
+		if password != "" {
+			return "", errors.New(RarPassword)
+		}
+		return "", rarError(err)
+	}
+	type entry struct {
+		Name     string
+		Dir      bool
+		Size     int64
+		Modified int64
+	}
+	entries := make([]entry, 0, len(files))
+	for _, f := range files {
+		if (f.Encrypted || f.HeaderEncrypted) && password == "" {
+			return "", errors.New(RarPassword)
+		}
+		if !f.IsDir && !f.Mode().IsRegular() {
+			continue
+		}
+		e := entry{Name: f.Name, Dir: f.IsDir, Size: f.UnPackedSize}
+		if !f.ModificationTime.IsZero() {
+			e.Modified = f.ModificationTime.UnixMilli()
+		}
+		entries = append(entries, e)
+	}
+	out, err := json.Marshal(entries)
+	return string(out), err
+}
 
 // RarSize devuelve lo que ocupará un RAR al extraerlo, o 0 si no se puede saber. Solo sirve para el porcentaje.
 func RarSize(path, password string) (total int64) {

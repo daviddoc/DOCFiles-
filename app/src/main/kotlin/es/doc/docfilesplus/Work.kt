@@ -161,6 +161,9 @@ object Work {
     fun openLocal(activity: Activity, path: String, choose: Boolean) =
         launch(activity, WorkProvider.disk(path), Paths.name(path), true, choose, Disks.of(path).file(Paths.raw(path)))
 
+    /** Abre una copia que no se devuelve a ningún sitio, como lo que hay en un comprimido: solo para leer. */
+    fun openCopy(activity: Activity, file: File, choose: Boolean) = launch(activity, WorkProvider.share(file), file.name, false, choose, null)
+
     private fun launch(activity: Activity, uri: Uri, name: String, editable: Boolean, choose: Boolean, file: File?) {
         var flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
         if (editable) {

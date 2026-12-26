@@ -307,7 +307,7 @@ class MainActivity : Activity() {
 
     /** ¿Se puede leer esta carpeta? OneDrive necesita la sesión, y el dispositivo, el permiso. */
     private fun isReady(path: String) =
-        if (Disks.isCloud(path)) Session.connected else if (Disks.isNet(path)) Session.started && Disks.find(path) != null else Disks.find(path) != null && Disks.hasAccess(this)
+        if (Disks.isCloud(path)) Session.connected else if (Disks.isNet(path)) Session.started && Disks.find(path) != null else if (Disks.isArchive(path)) Disks.find(path) != null else Disks.find(path) != null && Disks.hasAccess(this)
 
     private fun render() {
         if (isDestroyed) return
@@ -360,7 +360,7 @@ class MainActivity : Activity() {
     private fun renderTop(connected: Boolean, s: Browser.Selection?, items: List<RemoteItem>) {
         menuButton.setImageResource(if (s != null) R.drawable.ic_close else R.drawable.ic_menu)
         menuButton.contentDescription = if (s != null) "Quitar la selección" else "Barra lateral"
-        upButton.visibility = if (!Paths.isRoot(Browser.path)) View.VISIBLE else View.INVISIBLE
+        upButton.visibility = if (!Paths.isRoot(Browser.path) || Disks.isArchive(Browser.path)) View.VISIBLE else View.INVISIBLE
         title.visibility = if (s != null) View.VISIBLE else View.GONE
         crumbs.visibility = if (s != null) View.GONE else View.VISIBLE
         if (s != null) {
@@ -386,7 +386,10 @@ class MainActivity : Activity() {
         val path = Browser.path
         if (!redraw(crumbs, path to Disks.label("${Paths.place(path)}:"))) return
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val steps = generateSequence(path) { if (Paths.isRoot(it)) null else Paths.parent(it) }.toList().asReversed()
+        // Un comprimido cuelga de la carpeta donde está.
+        val steps = generateSequence(path) {
+            if (!Paths.isRoot(it)) Paths.parent(it) else Disks.archives[Paths.place(it)]?.let { archive -> Paths.parent(archive.origin.path) }
+        }.toList().asReversed()
         steps.forEachIndexed { i, step ->
             val here = i == steps.lastIndex
             if (i > 0) row.addView(Ui.text(this, "›", 16f, Ui.DIM))
@@ -400,7 +403,7 @@ class MainActivity : Activity() {
                     menu(
                         it,
                         "Abrir en otra pestaña" to { Browser.addTab(step) },
-                        if (step in Prefs.favorites) null else "Añadir a favoritos" to { Prefs.toggleFavorite(step); render() },
+                        if (step in Prefs.favorites || Disks.isArchive(step)) null else "Añadir a favoritos" to { Prefs.toggleFavorite(step); render() },
                         "Copiar ruta" to { copyPath(listOf(step)) },
                     )
                     true
@@ -567,14 +570,14 @@ class MainActivity : Activity() {
                 }
             }
             heading(if (open.added.all { it.move }) "Toca una carpeta para mover ahí ${Browser.count(open.added.size)}" else "Toca una carpeta para copiar ahí ${Browser.count(open.added.size)}")
-            places("Pestañas", R.drawable.ic_tab, Browser.tabs.map { it.path }.distinct().filter { it != Browser.path })
+            places("Pestañas", R.drawable.ic_tab, Browser.tabs.map { it.path }.distinct().filter { it != Browser.path && !Disks.isArchive(it) })
             places("Historial", R.drawable.ic_history, Browser.recent())
             return
         }
 
         val moving = Browser.moving.toList()
         val clips = Browser.clips.toList()
-        if (redraw(body, moving to clips)) {
+        if (redraw(body, listOf(moving, clips, Browser.paused))) {
             body.removeAllViews()
             open.live.clear()
             if (moving.isNotEmpty()) {
@@ -595,7 +598,12 @@ class MainActivity : Activity() {
                     open.live[row] = note to line
                 }
                 if (moving.size > MAX_ROWS) heading("y ${moving.size - MAX_ROWS} más")
-                body.addView(Ui.chip(this, "Cancelar", R.drawable.ic_close, Ui.SURFACE) { Browser.cancelMoving() }, LinearLayout.LayoutParams(Ui.WRAP, dp(44)).apply { setMargins(dp(14), dp(6), dp(14), dp(6)); marginStart = dp(14) })
+                body.addView(LinearLayout(this).apply {
+                    setPadding(dp(14), dp(6), dp(6), dp(6))
+                    val paused = Browser.paused
+                    addView(Ui.chip(context, if (paused) "Seguir" else "Pausar", if (paused) R.drawable.ic_play else R.drawable.ic_pause, Ui.SURFACE) { Browser.pauseMoving(!paused) })
+                    addView(Ui.chip(context, "Cancelar", R.drawable.ic_close, Ui.SURFACE) { Browser.cancelMoving() })
+                })
             }
             if (clips.isNotEmpty()) {
                 if (moving.isNotEmpty()) body.addView(Ui.line(this))
@@ -619,7 +627,7 @@ class MainActivity : Activity() {
         if (moving.isNotEmpty()) {
             val rest = Browser.left ?: 0
             val speed = Browser.speed
-            open.total?.write(listOfNotNull(
+            open.total?.write(if (Browser.paused) "${Browser.percent} %   ·   " + (if (Browser.waiting) "En pausa" else "Se parará al acabar el archivo en curso") else listOfNotNull(
                 "${Browser.percent} %",
                 if (speed > 0) "${speed(speed)}" else null,
                 if (speed > 0 && rest > 0) "quedan ${duration(rest / speed)}" else null,
@@ -765,7 +773,9 @@ class MainActivity : Activity() {
         val one = s?.items?.values?.singleOrNull()
         val allPinned = s != null && s.items.values.all(Browser::isPinned)
         val anyFolder = s != null && s.items.values.any { it.isDir }
-        if (!redraw(bar, listOf(s != null, one != null, allPinned, anyFolder, Browser.found == null))) return
+        val inside = Disks.isArchive(Browser.path)
+        val seen = one != null && PreviewActivity.can(one)
+        if (!redraw(bar, listOf(s != null, one != null, allPinned, anyFolder, Browser.found == null, inside, seen))) return
         bar.removeAllViews()
         fun add(icon: Int, label: String, enabled: Boolean = true, action: (View) -> Unit) {
             bar.addView(Ui.button(this, icon, label, action).apply {
@@ -774,12 +784,21 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(0, dp(52), 1f))
         }
         if (s == null) {
-            add(R.drawable.ic_plus, "Crear") { askNew() }
+            if (inside) add(R.drawable.ic_unzip, "Extraer todo") { Browser.takeOutAll(this) }
+            else add(R.drawable.ic_plus, "Crear") { askNew() }
             add(R.drawable.ic_filter, "Filtrar y buscar") { Browser.openFilter() }
             add(R.drawable.ic_sort, "Ordenar") { togglePanel(Panel.Kind.ORDER) }
             add(R.drawable.ic_all, "Seleccionar todo") { Browser.select(Browser.visible()) }
             add(R.drawable.ic_more, "Más opciones") { folderMenu(it) }
+        } else if (inside) {
+            add(R.drawable.ic_unzip, "Extraer") { Browser.takeOut(this) }
+            add(R.drawable.ic_copy, "Copiar") { clipSelection(false, false) }
+            bar.getChildAt(bar.childCount - 1).setOnLongClickListener { clipSelection(false, true); true }
+            add(R.drawable.ic_eye, "Vista previa", seen) { preview(selected().first()) }
+            add(R.drawable.ic_share, "Compartir", !anyFolder) { share() }
+            add(R.drawable.ic_more, "Más opciones") { itemMenu(it) }
         } else {
+            add(R.drawable.ic_eye, "Vista previa", seen) { preview(selected().first()) }
             for (move in listOf(false, true)) {
                 add(if (move) R.drawable.ic_cut else R.drawable.ic_copy, if (move) "Cortar" else "Copiar") { clipSelection(move, false) }
                 bar.getChildAt(bar.childCount - 1).setOnLongClickListener { clipSelection(move, true); true }
@@ -907,11 +926,13 @@ class MainActivity : Activity() {
             if (line.title != null) {
                 val row = convertView as? LinearLayout ?: header()
                 val all = line.items.all { it.path in selected }
-                (row.getChildAt(0) as TextView).text = line.title
-                (row.getChildAt(1) as TextView).text = "${line.items.size}"
-                row.getChildAt(2).apply {
+                val some = !all && line.items.any { it.path in selected }
+                (row.getChildAt(1) as TextView).text = line.title
+                (row.getChildAt(2) as TextView).text = "${line.items.size}"
+                row.getChildAt(0).apply {
                     contentDescription = "${if (all) "Quitar de la selección" else "Seleccionar"}: ${line.title}"
-                    (this as android.widget.ImageButton).imageTintList = ColorStateList.valueOf(if (all) Ui.ACCENT else Ui.DIM)
+                    (this as android.widget.ImageButton).setImageResource(if (all) R.drawable.ic_all else if (some) R.drawable.ic_box_part else R.drawable.ic_box)
+                    imageTintList = ColorStateList.valueOf(if (all || some) Ui.ACCENT else Ui.DIM)
                     setOnClickListener { Browser.toggleAll(line.items) }
                 }
                 return row
@@ -944,10 +965,11 @@ class MainActivity : Activity() {
 
         private fun header() = LinearLayout(this@MainActivity).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(6), dp(4), 0)
+            // A la izquierda, como los iconos: a la derecha está la barra de desplazamiento rápido y robaba el toque.
+            setPadding(0, dp(6), dp(4), 0)
+            addView(Ui.button(context, R.drawable.ic_box, "Seleccionar") {}, LinearLayout.LayoutParams(dp(58), dp(46)))
             addView(Ui.text(context, "", 15f, Ui.ACCENT).apply { typeface = android.graphics.Typeface.DEFAULT_BOLD })
             addView(Ui.text(context, "", 13f, Ui.DIM).apply { setPadding(dp(8), 0, 0, 0) }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
-            addView(Ui.button(context, R.drawable.ic_all, "Seleccionar") {}, LinearLayout.LayoutParams(dp(48), dp(42)))
         }
 
         private fun divider() = View(this@MainActivity).apply { setBackgroundColor(Color.parseColor("#52525B")) }
@@ -1156,23 +1178,44 @@ class MainActivity : Activity() {
             }
             return
         }
-        if (Archives.canExtract(item.name)) {
-            AlertDialog.Builder(this).setTitle(item.name)
-                .setItems(arrayOf("Extraer aquí", "Abrir con otra app")) { _, which ->
-                    if (which == 0) Browser.extract(this, item) else openFile(item.path)
-                }.show()
-            return
-        }
-        if (item.size < BIG_FILE || !Disks.isRemote(item.path)) return openFile(item.path)
+        val zip = Archives.canExtract(item.name)
+        // Lo de un comprimido no se puede cambiar, así que se enseña sin salir de la app.
+        if (!zip && Disks.isArchive(item.path) && PreviewActivity.can(item)) return preview(item)
+        val open = { if (zip) Browser.enter(this, item) else openFile(item.path) }
+        if (item.size < BIG_FILE || !Disks.isRemote(item.path)) return open()
         AlertDialog.Builder(this)
             .setTitle(item.name)
             .setMessage("Ocupa ${size(item.size)}. Para abrirlo hay que descargarlo entero.")
-            .setPositiveButton("Descargar y abrir") { _, _ -> openFile(item.path) }
+            .setPositiveButton("Descargar y abrir") { _, _ -> open() }
             .setNegativeButton("Cancelar", null)
             .show()
     }
 
+    private fun preview(item: RemoteItem) {
+        PreviewActivity.items = Browser.visible().filter { it.path == item.path || PreviewActivity.can(it) }
+        @Suppress("DEPRECATION")
+        startActivityForResult(Intent(this, PreviewActivity::class.java).putExtra(PreviewActivity.INDEX, PreviewActivity.items.indexOfFirst { it.path == item.path }), PREVIEW)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(request: Int, result: Int, data: Intent?) {
+        val path = data?.getStringExtra(PreviewActivity.OPEN) ?: return
+        // Llega antes que onResume, y para abrir otra app hay que estar en pantalla.
+        if (request == PREVIEW && result == RESULT_OK) root.post { openFile(path) }
+    }
+
     private fun openFile(path: String, choose: Boolean = false) {
+        if (Disks.isArchive(path)) {
+            val item = PreviewActivity.items.firstOrNull { it.path == path } ?: RemoteItem(Paths.name(path), path, false, -1, "")
+            return Browser.lend(this, item) { file ->
+                if (!isResumedNow) return@lend
+                try {
+                    Work.openCopy(this, file, choose)
+                } catch (e: ActivityNotFoundException) {
+                    show("No hay con qué abrirlo", "Instala una app que abra este tipo de archivo.")
+                }
+            }
+        }
         if (!Disks.isRemote(path)) {
             try {
                 Work.openLocal(this, path, choose)
@@ -1227,12 +1270,13 @@ class MainActivity : Activity() {
         menu(
             anchor,
             "Actualizar" to { Browser.reload() },
+            Browser.lastUndo?.let { "Deshacer: $it" to { Browser.undoLast() } },
             "Pestaña nueva" to { Browser.addTab() },
-            (if (path in Prefs.favorites) "Quitar de favoritos" else "Añadir a favoritos") to {
+            if (Disks.isArchive(path)) null else (if (path in Prefs.favorites) "Quitar de favoritos" else "Añadir a favoritos") to {
                 Prefs.toggleFavorite(path)
                 render()
             },
-            if (path == Prefs.startFolder) null else "Abrir la app siempre aquí" to {
+            if (path == Prefs.startFolder || Disks.isArchive(path)) null else "Abrir la app siempre aquí" to {
                 Prefs.setStart(path)
                 Browser.snack = Browser.Snack("La app se abrirá en «${Disks.label(path)}»", null)
                 render()
@@ -1245,11 +1289,12 @@ class MainActivity : Activity() {
         val items = selected()
         val one = items.singleOrNull()
         val folders = items.filter { it.isDir }
+        val inside = Disks.isArchive(Browser.path)
         menu(
             anchor,
             if (one == null || one.isDir) null else "Abrir con…" to { openFile(one.path, choose = true) },
-            if (one == null || one.isDir || !Archives.canExtract(one.name)) null else "Extraer aquí" to { Browser.extract(this, one) },
-            if (Browser.found != null) null else (if (items.all(Browser::isPinned)) "Dejar de fijar" else "Fijar arriba") to {
+            if (one == null || one.isDir || inside || !Archives.canExtract(one.name)) null else "Extraer aquí" to { Browser.extract(this, one) },
+            if (Browser.found != null || inside) null else (if (items.all(Browser::isPinned)) "Dejar de fijar" else "Fijar arriba") to {
                 Prefs.setPinned(Browser.path, items.map { it.name }, !items.all(Browser::isPinned))
                 Browser.clearSelection()
             },
@@ -1257,11 +1302,11 @@ class MainActivity : Activity() {
                 Browser.clearSelection()
                 Browser.addTab(one.path)
             },
-            if (folders.isEmpty() || folders.size != items.size) null else "Añadir a favoritos" to {
+            if (folders.isEmpty() || folders.size != items.size || inside) null else "Añadir a favoritos" to {
                 folders.filter { it.path !in Prefs.favorites }.forEach { Prefs.toggleFavorite(it.path) }
                 Browser.clearSelection()
             },
-            if (one == null) null else "Añadir a la pantalla de inicio" to { addShortcut(one) },
+            if (one == null || inside) null else "Añadir a la pantalla de inicio" to { addShortcut(one) },
             "Copiar ruta" to { copyPath(items.map { it.path }) },
             "Propiedades" to { properties(items) },
         )
@@ -1340,7 +1385,10 @@ class MainActivity : Activity() {
             .setTitle(locked.item.name)
             .setMessage(if (locked.again) "La contraseña no es correcta. Prueba otra vez." else "Está protegido con contraseña.")
             .setView(form(field))
-            .setPositiveButton("Extraer") { _, _ -> Browser.extract(this, locked.item, field.text.toString().ifEmpty { null }) }
+            .setPositiveButton(if (locked.enter) "Entrar" else "Extraer") { _, _ ->
+                val typed = field.text.toString().ifEmpty { null }
+                if (locked.enter) Browser.enter(this, locked.item, typed) else Browser.extract(this, locked.item, typed)
+            }
             .setNegativeButton("Cancelar", null)
             .show()
     }
@@ -1391,9 +1439,31 @@ class MainActivity : Activity() {
     /** Como en DOCFiles: la extensión decide el archivo, la barra final hace una carpeta y se admiten rutas. */
     private fun askNew() {
         val says = Ui.text(this, Create.describe(""), 14f, Ui.DIM).apply { setPadding(dp(4), dp(8), dp(4), 0); minLines = 2 }
-        askName("Crear aquí", "", 0, "Crear", Create::problem, says, { says.text = Create.describe(it) }) { text ->
+        val copied = getSystemService(ClipboardManager::class.java).hasPrimaryClip()
+        askName("Crear aquí", "", 0, "Crear", Create::problem, says, { says.text = Create.describe(it) }, if (copied) "Pegar lo copiado" to ::pasteContent else null) { text ->
             Browser.create(this, text) { openFile(it) }
         }
+    }
+
+    /** Crea un archivo con el texto o la imagen del portapapeles. Devuelve el motivo si no se puede. */
+    private fun pasteContent(typed: String): String? {
+        if (typed.isNotEmpty()) Paths.problem(typed)?.let { return it }
+        val clip = getSystemService(ClipboardManager::class.java).primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0) ?: return "El portapapeles está vacío"
+        val name = typed.ifEmpty { "pegado " + DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss").format(java.time.LocalDateTime.now()) }
+        fun full(ext: String) = if (Paths.extension(name).isEmpty() || typed.isEmpty()) "$name.$ext" else name
+        val uri = clip.uri
+        val type = uri?.let { contentResolver.getType(it) }.orEmpty()
+        if (uri != null && type.startsWith("image/")) {
+            // El permiso para leerla es de esta pantalla: se abre ya, y se copia después.
+            val input = runCatching { contentResolver.openInputStream(uri) }.getOrNull() ?: return "La imagen copiada ya no está disponible"
+            val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: "png"
+            Browser.createFrom(this, full(ext)) { file -> input.use { from -> file.outputStream().use(from::copyTo) } }
+            return null
+        }
+        val text = clip.coerceToText(this)?.toString().orEmpty()
+        if (text.isEmpty()) return "Lo copiado no es texto ni una imagen"
+        Browser.createFrom(this, full("txt")) { it.writeText(text) }
+        return null
     }
 
     private fun askRename(item: RemoteItem) {
@@ -1406,7 +1476,7 @@ class MainActivity : Activity() {
     /** Pide un nombre y no se cierra hasta que vale. [marked] son las letras que salen elegidas. */
     private fun askName(
         heading: String, start: String, marked: Int, action: String, check: (String) -> String? = Paths::problem,
-        below: View? = null, typing: (String) -> Unit = {}, done: (String) -> Unit,
+        below: View? = null, typing: (String) -> Unit = {}, other: Pair<String, (String) -> String?>? = null, done: (String) -> Unit,
     ) {
         val field = EditText(this).apply {
             setText(start)
@@ -1428,7 +1498,7 @@ class MainActivity : Activity() {
             below?.let(::addView)
         }
         val dialog = AlertDialog.Builder(this).setTitle(heading).setView(box)
-            .setPositiveButton(action, null).setNegativeButton("Cancelar", null).create()
+            .setPositiveButton(action, null).setNegativeButton("Cancelar", null).apply { if (other != null) setNeutralButton(other.first, null) }.create()
         fun accept() {
             val name = field.text.toString().trim()
             val problem = check(name)
@@ -1439,7 +1509,13 @@ class MainActivity : Activity() {
             dialog.dismiss()
             done(name)
         }
-        dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { accept() } }
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { accept() }
+            if (other != null) dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                val problem = other.second(field.text.toString().trim())
+                if (problem == null) dialog.dismiss() else field.error = problem
+            }
+        }
         field.setOnEditorActionListener { _, _, event ->
             if (event == null || event.action == android.view.KeyEvent.ACTION_DOWN) accept()
             true
@@ -1802,6 +1878,7 @@ class MainActivity : Activity() {
         const val EXTRA_PATH = "path"
         const val EXTRA_FOLDER = "folder"
         private const val BIG_FILE = 50_000_000L
+        private const val PREVIEW = 7
         private const val MAX_ROWS = 60
     }
 
