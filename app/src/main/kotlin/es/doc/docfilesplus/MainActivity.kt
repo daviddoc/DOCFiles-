@@ -195,7 +195,8 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(4), dp(4), dp(4), dp(4))
                 addView(crumbs, LinearLayout.LayoutParams(Ui.MATCH, dp(32)))
-                addView(title)
+                // El mismo alto que la ruta: si no, al seleccionar la lista daba un salto.
+                addView(title.apply { gravity = Gravity.CENTER_VERTICAL }, LinearLayout.LayoutParams(Ui.MATCH, dp(32)))
                 addView(subtitle)
                 setOnClickListener { if (inSelection()) selectionMenu(it) }
             }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))

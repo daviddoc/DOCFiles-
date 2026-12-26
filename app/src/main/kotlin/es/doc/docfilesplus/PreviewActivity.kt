@@ -22,8 +22,8 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.MediaController
 import android.widget.ProgressBar
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.VideoView
 import java.io.File
@@ -74,7 +74,6 @@ class PreviewActivity : Activity() {
     private var watch: Watch? = null
     private var zoom: ZoomView? = null
     private var media: VideoView? = null
-    private var controls: MediaController? = null
     /** Una tabla ancha se desliza dentro de la página: ahí el gesto no puede cambiar de archivo. */
     private var slides = false
 
@@ -141,8 +140,6 @@ class PreviewActivity : Activity() {
         watch = null
         zoom?.close()
         zoom = null
-        controls?.hide()
-        controls = null
         media?.stopPlayback()
         media = null
         if (::stage.isInitialized) {
@@ -330,18 +327,53 @@ class PreviewActivity : Activity() {
 
     private fun play(file: File, item: RemoteItem) {
         val video = VideoView(this)
-        val bar = MediaController(this)
         media = video
-        controls = bar
-        if (Query.kind(item.name) == "audio") {
-            stage.addView(Ui.text(this, "♪\n${item.name}", 20f, Ui.DIM).apply { gravity = Gravity.CENTER }, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
-        }
-        // Un audio no tiene imagen: sin esto taparía el nombre con un cuadro negro.
+        // Un audio no tiene imagen: su nombre ocupa el sitio.
         val audio = Query.kind(item.name) == "audio"
-        stage.addView(video, if (audio) FrameLayout.LayoutParams(1, 1) else FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.CENTER))
-        bar.setAnchorView(stage)
-        video.setMediaController(bar)
-        stage.setOnClickListener { if (controls === bar && !isFinishing) bar.show(if (audio) 0 else 3000) }
+        val screen = FrameLayout(this).apply {
+            if (audio) addView(Ui.text(context, "♪\n${item.name}", 20f, Ui.DIM).apply { gravity = Gravity.CENTER }, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
+            addView(video, if (audio) FrameLayout.LayoutParams(1, 1) else FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.CENTER))
+        }
+        val time = Ui.text(this, "", 13f, Ui.DIM)
+        val line = SeekBar(this).apply { contentDescription = "Avance" }
+        val button = Ui.button(this, R.drawable.ic_pause, "Pausa") {}
+        fun clock(ms: Int) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
+        var held = false
+        val tick = object : Runnable {
+            override fun run() {
+                if (media !== video) return
+                val on = video.isPlaying
+                val label = if (on) "Pausa" else "Reproducir"
+                if (button.contentDescription != label) {
+                    button.contentDescription = label
+                    button.setImageResource(if (on) R.drawable.ic_pause else R.drawable.ic_play)
+                }
+                if (!held) line.progress = video.currentPosition
+                val now = "${clock(line.progress)} / ${clock(line.max)}"
+                if (time.text.toString() != now) time.text = now
+                main.postDelayed(this, 300)
+            }
+        }
+        val toggle = { if (video.isPlaying) video.pause() else video.start(); main.removeCallbacks(tick); tick.run() }
+        button.setOnClickListener { toggle() }
+        screen.setOnClickListener { toggle() }
+        line.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar, value: Int, byPerson: Boolean) = Unit
+            override fun onStartTrackingTouch(bar: SeekBar) { held = true }
+            override fun onStopTrackingTouch(bar: SeekBar) { held = false; video.seekTo(bar.progress) }
+        })
+        stage.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(screen, LinearLayout.LayoutParams(Ui.MATCH, 0, 1f))
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundColor(Ui.SURFACE)
+                setPadding(Ui.dp(context, 4), 0, Ui.dp(context, 14), 0)
+                addView(button, LinearLayout.LayoutParams(Ui.dp(context, 52), Ui.dp(context, 56)))
+                addView(line, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+                addView(time)
+            })
+        }, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
         video.setOnErrorListener { _, _, _ ->
             if (media === video) {
                 clear()
@@ -351,8 +383,9 @@ class PreviewActivity : Activity() {
         }
         video.setOnPreparedListener {
             if (media === video && !isFinishing) {
+                line.max = maxOf(video.duration, 0)
                 video.start()
-                runCatching { if (audio) bar.show(0) else bar.show() }
+                tick.run()
             }
         }
         video.setVideoPath(file.path)
@@ -381,7 +414,7 @@ class PreviewActivity : Activity() {
             override fun onFling(first: MotionEvent?, now: MotionEvent, vx: Float, vy: Float): Boolean {
                 val web = stage.getChildAt(0) as? WebView
                 val free = zoom == null && !slides && (web == null || !web.canScrollHorizontally(if (vx > 0) -1 else 1))
-                if (free && first != null && first.y > stage.top && abs(vx) > abs(vy) * 2 && abs(now.x - first.x) > Ui.dp(this@PreviewActivity, 90)) move(if (vx > 0) -1 else 1)
+                if (free && first != null && first.y > stage.top && abs(vx) > abs(vy) * 2 && abs(now.x - first.x) > Ui.dp(this@PreviewActivity, 90) && (media == null || first.y < stage.bottom - Ui.dp(this@PreviewActivity, 60))) move(if (vx > 0) -1 else 1)
                 return false
             }
         })

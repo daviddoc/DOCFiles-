@@ -536,6 +536,11 @@ def _():
             write("3")
             tap("Ir")
             ok("salta a una página", find("Página 3 de 3", wait=5))
+        if name == "tono.wav":
+            time.sleep(3)
+            sh("input tap 500 1000")
+            ok("el audio se pausa al tocar", find("Reproducir", wait=8) and find(" / 0:20", part=True), str([x["text"] or x["content-desc"] for x in nodes()]))
+            shot("audio-en-pausa")
         if name == "nota.md":
             tap("Abrir")
             ok("«Abrir» va al editor de siempre", until(lambda: "ResolverActivity" in sh("dumpsys activity activities | grep -i resumed") or "Chooser" in sh("dumpsys activity activities | grep -i resumed") or "docfilesplus/.MainActivity" not in sh("dumpsys activity activities | grep -i topResumed"), 10))
